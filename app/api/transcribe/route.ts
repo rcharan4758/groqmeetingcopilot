@@ -6,7 +6,7 @@ export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   if (!(await isAuthorized())) {
-    return NextResponse.json({ error: "Please sign in to use this meeting copilot." }, { status: 401 });
+    return NextResponse.json({ error: "Please sign in to use this meeting copilot.", code: "AUTH_REQUIRED" }, { status: 401 });
   }
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {

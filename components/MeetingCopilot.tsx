@@ -5,39 +5,11 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 type TranscriptEntry = { id: string; text: string; time: string };
 type ChatEntry = { role: "user" | "assistant"; content: string; id: string };
 
-const DEFAULT_PROFILE_CONTEXT = `PROFESSIONAL PROFILE
-Senior Software Engineer with 9+ years of experience building and operating Java/Spring Boot services on AWS for enterprise platforms. Strongest in asynchronous, queue-driven systems, failure recovery, legacy integration retirement, production incident investigation, and end-to-end delivery.
 
-CORE SKILLS
-Java 8/11/17/21, SQL, TypeScript/JavaScript, Python, Spring Boot, Spring Cloud, Hibernate/JPA, REST, microservices, event-driven design, idempotency and retry patterns, SSE, AWS SQS/SNS/Lambda/S3/EC2/SES/API Gateway/CloudWatch, PostgreSQL, MySQL, MongoDB, OpenSearch/Elasticsearch, Docker, Kubernetes, Jenkins, Argo CD, Maven, Git, Splunk, feature flags, TDD, React, Redux.
-
-CURRENT ROLE — GARTNER (Senior Software Engineer, Feb 2023–Present)
-- Work on ISUB, a platform handling roughly 200,000 submissions per month. Replaced Lambda invocations in the client-submission pipeline with direct service calls behind a feature flag, then retired legacy Siebel and Lambda-suppression paths. Led impact analysis for the Siebel/Salesforce sunset across six applications and moved reference-number lookup from a legacy table to OpenSearch.
-- Designed a priority-based bulk retry API for failed asynchronous submissions, and fixed double-serialized SQS payloads and an audit status contract causing duplicate failure rows.
-- Designed and delivered the GenAI Submission Assistant: React/Redux guided-chat UI, SSE streaming client, and mock SSE server. Instrumented adoption and designed payload tracking for edit/override rates.
-- Investigated production incidents across audit tables, Splunk, SQS, and Salesforce; traced issues to root cause.
-- Designed Java-only accent-insensitive expert matching when a database change was not accepted.
-- Upgraded Java 17 to 21, diagnosed JVM segfaults restarting pods, restructured a queue-monitoring service around Spring profiles, and leading backend review of a Python MIRA service.
-
-PREVIOUS EXPERIENCE
-- Morgan Stanley (Senior Software Development Engineer, Sep 2022–Feb 2023): Java/Spring Boot services, REST microservices, AWS event-driven workflows, trading operations/client data pipelines, and Capital Calculation data migration to Snowflake.
-- Optimoz (Senior Software Developer, Oct 2021–Aug 2022): Java/Spring Boot microservices on AWS, MongoDB models, Elasticsearch analytics, Jenkins/Docker CI/CD.
-- WiseDesign (Software Developer, Jan 2017–Oct 2021): Java/J2EE, Spring MVC, Hibernate, MySQL, REST/SOAP, SQL tuning, end-to-end delivery, and mentoring.
-- Amazon (Software Development Engineer, Jan 2015–Dec 2015): Java backend services on AWS EC2/S3/SQS, design/code reviews, and production on-call.
-
-SELECTED PROJECTS
-- llmlab: Python/FastAPI LLM systems lab with access-controlled hybrid RAG, graph RAG, evaluation harness, self-healing gateway, and multi-agent research assistant.
-- Pulse: Java 21, Spring Boot, Reactor, Kafka reactive event pipeline with per-partition ordering, at-least-once delivery, idempotent processing, retries, dead-letter topic, and SSE stats.
-- Product apps: React, Supabase, Clerk, Stripe, Groq and Vercel applications including ResumeMatch, StreamPulse, Executive Morning Brief, PDF Pro Tools, and Vice Kings.
-
-GUIDANCE
-Use this profile as background when helping draft meeting responses. Do not claim the user personally completed work unless the meeting context or this profile supports it. Do not invent project status, commitments, metrics, ownership, or delivery dates. Ask for clarification when current status is unknown.`;
-
-export default function MeetingCopilot() {
-  const [authenticated, setAuthenticated] = useState(false);
-  const [authReady, setAuthReady] = useState(false);
-  const [appPassword, setAppPassword] = useState("");
-  const [loginError, setLoginError] = useState("");
+export default function MeetingCopilot({ defaultProfile }: { defaultProfile: string }) {
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+  const [starting, setStarting] = useState(false);
   const [source, setSource] = useState<"tab" | "mic">("tab");
   const [includeMic, setIncludeMic] = useState(false);
   const [status, setStatus] = useState("Ready");
@@ -51,11 +23,33 @@ export default function MeetingCopilot() {
   const [summary, setSummary] = useState("");
   const [showSetup, setShowSetup] = useState(true);
   const [autoSuggest, setAutoSuggest] = useState(true);
-  const [profileContext, setProfileContext] = useState(DEFAULT_PROFILE_CONTEXT);
+  const [profileContext, setProfileContext] = useState(defaultProfile);
   const [profileSaved, setProfileSaved] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
 
   const activeRef = useRef(false);
+  const captureGeneration = useRef(0);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const signingOutRef = useRef(false);
+  const requestsRef = useRef(new Set<AbortController>());
+  const authFetch = useCallback(async (url: string, options: RequestInit) => {
+    if (signingOutRef.current) throw new Error("Session ended.");
+    const controller = new AbortController();
+    requestsRef.current.add(controller);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401 && data.code === "AUTH_REQUIRED") {
+        signingOutRef.current = true;
+        window.location.replace("/?expired=1");
+        throw new Error("Session expired. Please sign in again.");
+      }
+      if (!response.ok) throw new Error(data.error || "Request failed. Try again.");
+      return data;
+    } finally {
+      requestsRef.current.delete(controller);
+    }
+  }, []);
   const streamRef = useRef<MediaStream | null>(null);
   const micRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
@@ -68,44 +62,15 @@ export default function MeetingCopilot() {
   useEffect(() => {
     try {
       const savedProfile = window.localStorage.getItem("meeting-copilot-profile-context");
-      if (savedProfile) setProfileContext(savedProfile);
+      if (savedProfile !== null) setProfileContext(savedProfile);
     } catch { /* local storage may be unavailable */ }
   }, []);
-
-  useEffect(() => {
-    fetch("/api/auth")
-      .then((response) => response.json())
-      .then((data) => {
-        setAuthenticated(Boolean(data.authenticated));
-        if (!data.configured) setLoginError("APP_PASSWORD is missing. Add it to your Vercel environment variables.");
-      })
-      .catch(() => setLoginError("Could not verify your session. Refresh the page."))
-      .finally(() => setAuthReady(true));
-  }, []);
-
-  const signIn = async (event: FormEvent) => {
-    event.preventDefault();
-    setLoginError("");
-    try {
-      const response = await fetch("/api/auth", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password: appPassword })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Sign-in failed.");
-      setAuthenticated(true);
-      setAppPassword("");
-    } catch (e) {
-      setLoginError(e instanceof Error ? e.message : "Sign-in failed.");
-    }
-  };
 
   const fullTranscript = transcript.map((entry) => entry.text).join(" ");
   useEffect(() => { transcriptRef.current = fullTranscript; }, [fullTranscript]);
 
   const requestAssistant = useCallback(async (mode: "suggest" | "chat" | "summary", questionText = "") => {
-    const response = await fetch("/api/assistant", {
+    const data = await authFetch("/api/assistant", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -116,10 +81,8 @@ export default function MeetingCopilot() {
         profileContext
       })
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "AI request failed.");
     return String(data.answer || "");
-  }, [chat, profileContext]);
+  }, [chat, profileContext, authFetch]);
 
   const saveProfile = () => {
     try {
@@ -132,7 +95,7 @@ export default function MeetingCopilot() {
   };
 
   const resetProfile = () => {
-    setProfileContext(DEFAULT_PROFILE_CONTEXT);
+    setProfileContext(defaultProfile);
     try { window.localStorage.removeItem("meeting-copilot-profile-context"); } catch { /* ignore */ }
     setProfileSaved(false);
   };
@@ -157,9 +120,8 @@ export default function MeetingCopilot() {
     if (blob.size < 1500) return;
     const form = new FormData();
     form.append("audio", blob, "meeting-segment.webm");
-    const response = await fetch("/api/transcribe", { method: "POST", body: form });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Transcription failed.");
+    const data = await authFetch("/api/transcribe", { method: "POST", body: form });
+    if (signingOutRef.current) return;
     const text = String(data.text || "").trim();
     if (!text) return;
 
@@ -183,15 +145,16 @@ export default function MeetingCopilot() {
         time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
       }];
     });
-  }, []);
+  }, [authFetch]);
 
   const startRecorderLoop = useCallback(async (audioStream: MediaStream) => {
     activeRef.current = true;
     setIsListening(true);
     setStatus("Listening to meeting audio");
 
+    const generation = captureGeneration.current;
     const loop = async () => {
-      if (!activeRef.current) return;
+      if (!activeRef.current || generation !== captureGeneration.current || signingOutRef.current) return;
       const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
         ? "audio/webm;codecs=opus"
         : "audio/webm";
@@ -201,6 +164,7 @@ export default function MeetingCopilot() {
       } catch {
         recorder = new MediaRecorder(audioStream);
       }
+      recorderRef.current = recorder;
       const chunks: BlobPart[] = [];
       const stopped = new Promise<void>((resolve) => {
         recorder.ondataavailable = (event) => {
@@ -215,14 +179,16 @@ export default function MeetingCopilot() {
         if (recorder.state !== "inactive") recorder.stop();
       }, 7000);
       await stopped;
+      if (generation !== captureGeneration.current) return;
+      recorderRef.current = null;
       if (timerRef.current) clearTimeout(timerRef.current);
 
-      if (activeRef.current && chunks.length) {
+      if (activeRef.current && !signingOutRef.current && chunks.length) {
         const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
         // Process segments in order to keep transcript chronology stable.
         queueRef.current = queueRef.current
-          .then(() => transcribeBlob(blob))
-          .then(() => { queueSuggestion(); })
+          .then(() => { if (generation === captureGeneration.current && !signingOutRef.current) return transcribeBlob(blob); })
+          .then(() => { if (generation === captureGeneration.current) queueSuggestion(); })
           .catch((e) => {
             console.error(e);
             setError(e instanceof Error ? e.message : "Audio transcription failed.");
@@ -235,6 +201,10 @@ export default function MeetingCopilot() {
   }, [queueSuggestion, transcribeBlob]);
 
   const start = async () => {
+    if (starting || signingOutRef.current || activeRef.current) return;
+    setStarting(true);
+    const generation = ++captureGeneration.current;
+    const cancelled = () => generation !== captureGeneration.current || signingOutRef.current;
     setError("");
     setSummary("");
     try {
@@ -249,6 +219,8 @@ export default function MeetingCopilot() {
           video: true,
           audio: true
         });
+        if (cancelled()) { displayStream.getTracks().forEach(track => track.stop()); return; }
+        streamRef.current = displayStream;
         if (displayStream.getAudioTracks().length === 0) {
           displayStream.getTracks().forEach((track) => track.stop());
           throw new Error("No shared audio was received. In the share dialog, choose your meeting tab and enable 'Share tab audio'.");
@@ -257,12 +229,14 @@ export default function MeetingCopilot() {
 
       if (source === "mic" || includeMic) {
         microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (cancelled()) { microphoneStream.getTracks().forEach(track => track.stop()); return; }
         micRef.current = microphoneStream;
       }
 
       const context = new AudioContext();
       audioContextRef.current = context;
       await context.resume();
+      if (cancelled()) return;
       const destination = context.createMediaStreamDestination();
 
       if (displayStream) {
@@ -285,16 +259,23 @@ export default function MeetingCopilot() {
         });
       }
     } catch (e) {
-      stop();
-      setError(e instanceof Error ? e.message : "Could not start audio capture.");
+      if (!cancelled()) {
+        stop();
+        setError(e instanceof Error ? e.message : "Could not start audio capture.");
+      }
+    } finally {
+      setStarting(false);
     }
   };
 
   const stop = useCallback(() => {
+    captureGeneration.current++;
     activeRef.current = false;
     setIsListening(false);
     setStatus("Paused");
     if (timerRef.current) clearTimeout(timerRef.current);
+    if (recorderRef.current?.state === "recording" || recorderRef.current?.state === "paused") recorderRef.current.stop();
+    recorderRef.current = null;
     if (suggestionTimerRef.current) clearTimeout(suggestionTimerRef.current);
     streamRef.current?.getTracks().forEach((track) => track.stop());
     micRef.current?.getTracks().forEach((track) => track.stop());
@@ -307,7 +288,11 @@ export default function MeetingCopilot() {
   }, []);
 
   useEffect(() => () => {
+    captureGeneration.current++;
     activeRef.current = false;
+    if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
+    if (suggestionTimerRef.current) clearTimeout(suggestionTimerRef.current);
+    requestsRef.current.forEach(controller => controller.abort());
     if (timerRef.current) clearTimeout(timerRef.current);
     streamRef.current?.getTracks().forEach((track) => track.stop());
     micRef.current?.getTracks().forEach((track) => track.stop());
@@ -315,6 +300,24 @@ export default function MeetingCopilot() {
       void audioContextRef.current.close();
     }
   }, []);
+
+  const signOut = async () => {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
+    setSignOutError("");
+    stop();
+    requestsRef.current.forEach(controller => controller.abort());
+    try {
+      const response = await fetch("/api/auth", { method: "DELETE", cache: "no-store" });
+      if (!response.ok) throw new Error("Sign out failed. Please try again.");
+      window.location.replace("/");
+    } catch (e) {
+      signingOutRef.current = false;
+      setSigningOut(false);
+      setSignOutError(e instanceof Error ? e.message : "Sign out failed. Please try again.");
+    }
+  };
 
   const ask = async (event: FormEvent) => {
     event.preventDefault();
@@ -361,8 +364,9 @@ export default function MeetingCopilot() {
     <main className="app-shell">
       <header className="topbar">
         <a className="brand" href="#"><span className="brand-mark">✳</span><span>Meeting<span className="brand-light">Copilot</span></span></a>
-        <div className="topbar-right"><span className="privacy-dot" /> Private session <span className="topbar-divider">|</span><span className="powered">Powered by Groq</span></div>
+        <div className="topbar-right"><span className="privacy-dot" /> Private session <span className="topbar-divider">|</span><span className="powered">Powered by Groq</span><button className="small-button sign-out" onClick={signOut} disabled={signingOut}>{signingOut ? "Signing out…" : "Sign out"}</button></div>
       </header>
+      {signOutError && <div className="error-box" role="alert">{signOutError}</div>}
 
       <section className="hero">
         <div className="eyebrow"><span className="eyebrow-line" /> YOUR REAL-TIME MEETING ASSISTANT</div>
@@ -395,7 +399,7 @@ export default function MeetingCopilot() {
                 <label className={`source-option ${source === "tab" ? "selected" : ""}`}>
                   <input type="radio" name="source" checked={source === "tab"} onChange={() => setSource("tab")} />
                   <span className="source-icon">▣</span>
-                  <span className="source-text"><strong>Meeting tab audio</strong><small>Share your Teams, Zoom or Meet browser tab and enable tab audio.</small></span>
+                  <span className="source-text"><strong>Meeting tab audio</strong><small>Share your Chime, Teams, Zoom or Meet browser tab and enable tab audio.</small></span>
                 </label>
                 <label className={`source-option ${source === "mic" ? "selected" : ""}`}>
                   <input type="radio" name="source" checked={source === "mic"} onChange={() => setSource("mic")} />
@@ -408,7 +412,7 @@ export default function MeetingCopilot() {
                     <span>Also include my microphone</span>
                   </label>
                 )}
-                <button className="primary-button full" onClick={start}>Start listening <span>→</span></button>
+                <button className="primary-button full" onClick={start} disabled={starting || signingOut}>{starting ? "Connecting…" : "Start listening"} <span>→</span></button>
                 <p className="fine-print">Audio is sent to your configured Groq account for transcription. This app does not save audio recordings.</p>
               </div>
             ) : (
@@ -418,7 +422,7 @@ export default function MeetingCopilot() {
                 </div>
                 <p className="listening-title">{isListening ? "Listening to the conversation" : "Session stopped"}</p>
                 <p className="muted small">Transcription is processed in short audio segments.</p>
-                <button className="secondary-button full" onClick={stop}>Stop listening</button>
+                {isListening ? <button className="secondary-button full" onClick={stop}>Stop listening</button> : <button className="primary-button full" onClick={() => setShowSetup(true)} disabled={signingOut}>Resume listening</button>}
                 <button className="text-button" onClick={clearMeeting}>End session & clear notes</button>
               </div>
             )}
@@ -488,7 +492,7 @@ export default function MeetingCopilot() {
 
       <footer className="footer">
         <span>Meeting Copilot · Built with Next.js + Groq</span>
-        <span>Use only where meeting recording/transcription is permitted. Inform participants and follow your organization's policies.</span>
+        <span>Use only where meeting recording/transcription is permitted. Inform participants and follow your organization&apos;s policies.</span>
       </footer>
     </main>
   );

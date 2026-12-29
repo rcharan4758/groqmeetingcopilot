@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createSessionToken, COOKIE_NAME, isAuthorized } from "@/lib/auth";
+import { createSessionToken, COOKIE_NAME, isAuthorized, SESSION_SECONDS } from "@/lib/auth";
 import { timingSafeEqual } from "node:crypto";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function GET() {
-  return NextResponse.json({ authenticated: await isAuthorized(), configured: Boolean(process.env.APP_PASSWORD) });
+  return NextResponse.json({ authenticated: await isAuthorized(), configured: Boolean(process.env.APP_PASSWORD) }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: NextRequest) {
@@ -27,7 +28,7 @@ export async function POST(request: NextRequest) {
     secure: process.env.NODE_ENV === "production",
     sameSite: "strict",
     path: "/",
-    maxAge: 60 * 60 * 12
+    maxAge: SESSION_SECONDS
   });
   return response;
 }

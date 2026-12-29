@@ -111,3 +111,13 @@ h1 span{color:var(--green)}
 .login-card small{font-size:9px;color:#98a39b;margin-top:14px}
 
 .profile-panel{padding:18px 21px;margin-bottom:18px}.profile-heading{display:flex;justify-content:space-between;align-items:center;gap:18px}.profile-heading h2{font-family:Manrope,sans-serif;font-size:16px;letter-spacing:-.4px;margin:5px 0}.profile-heading p{margin:5px 0 0}.profile-editor{margin-top:15px}.profile-editor textarea{width:100%;min-height:310px;resize:vertical;border:1px solid #e4ebe5;border-radius:10px;padding:13px;color:#405047;background:#fbfdfb;font:11px/1.65 'DM Sans',sans-serif;outline-color:#82b394}.profile-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;margin-top:9px}.profile-note{margin:0 auto 0 0;text-align:left;max-width:380px}.profile-actions .text-button{margin:0}.profile-actions .small-button{white-space:nowrap}@media(max-width:560px){.profile-panel{padding:16px}.profile-heading{align-items:flex-start}.profile-actions{justify-content:flex-start}.profile-note{flex-basis:100%}}
+.password-label{font-size:13px;font-weight:700;margin-top:12px}
+.login-card input#app-password{font-size:14px;margin-top:7px}
+.login-card .password-toggle{font-size:12px;margin:12px 0 0}
+.login-card .password-toggle input{width:16px;height:16px;margin:0}
+.login-card .error-box{width:100%;font-size:12px}
+.login-card .login-notice{background:#edf5ef;padding:10px;border-radius:8px;width:100%}
+.login-card .primary-button{font-size:14px}
+button:disabled{opacity:.55;cursor:not-allowed;transform:none}
+.sign-out{font-size:12px;white-space:nowrap;margin-left:4px}
+@media(max-width:560px){.sign-out{font-size:11px}}

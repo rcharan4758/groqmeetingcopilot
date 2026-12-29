@@ -39,7 +39,8 @@ cp .env.example .env.local
 Edit `.env.local` and add your Groq API key:
 
 ```env
-APP_PASSWORD=choose_a_long_random_password\nGROQ_API_KEY=gsk_your_real_key
+APP_PASSWORD=choose_a_long_random_password
+GROQ_API_KEY=gsk_your_real_key
 GROQ_CHAT_MODEL=llama-3.3-70b-versatile
 GROQ_TRANSCRIPTION_MODEL=whisper-large-v3-turbo
 ```
@@ -55,7 +56,7 @@ Open http://localhost:3000.
 ## 2. Push to GitHub
 
 1. Extract this ZIP.
-2. Create a new empty GitHub repository.
+2. Create a new empty **private** GitHub repository (the source contains your resume-derived profile).
 3. Open a terminal in the extracted `groq-meeting-copilot` folder.
 4. Run:
 
@@ -76,11 +77,13 @@ Do **not** commit `.env.local`. It is ignored by `.gitignore`.
 2. Import your GitHub repository.
 3. Framework should be detected as Next.js.
 4. In Project Settings → Environment Variables, add:
+   - `APP_PASSWORD` = a long, unique password you choose (required)
    - `GROQ_API_KEY` = your actual Groq key
    - `GROQ_CHAT_MODEL` = `llama-3.3-70b-versatile` (optional)
    - `GROQ_TRANSCRIPTION_MODEL` = `whisper-large-v3-turbo` (optional)
 5. Deploy.
-6. Open the deployed site in Chrome or Edge and allow microphone/screen-share permissions when prompted.
+6. Open the deployed site in Chrome or Edge. Sign in with your APP_PASSWORD, then allow microphone/screen-share permissions when prompted.
+7. Use **Sign out** in the top-right corner to stop audio capture and return to the login page. Unsaved meeting notes are cleared; your saved profile remains in this browser.
 
 For environment-variable changes, redeploy the project.
 
@@ -97,7 +100,11 @@ Test in this order:
 
 The browser may require HTTPS for media capture; Vercel deployments use HTTPS. `localhost` is also treated as a secure development origin.
 
-## Security notes\n\nThe app includes a password gate. Set `APP_PASSWORD` in Vercel and keep the project private to people you trust. The signed session cookie is HTTP-only, secure in production, and expires after 12 hours. This is a lightweight personal-use gate, not enterprise identity management or a substitute for rate limiting. If you expect public traffic, add proper authentication, per-user quotas, and rate limiting before sharing the URL.\n\n## Professional profile context
+## Security notes
+
+The dashboard and AI endpoints require a valid signed session. The resume-derived default profile is only rendered for signed-in users, but is still part of the source repository, so keep the repository private. Browser-local profile edits are not encrypted. The app includes a password gate. Set `APP_PASSWORD` in Vercel and keep the project private to people you trust. The signed session cookie is HTTP-only, secure in production, and expires after 12 hours (verified by the server). Existing users of the original version will need to sign in again. Signing out clears this browser’s session cookie; it does not revoke independently copied tokens. This is a lightweight personal-use gate, not enterprise identity management or a substitute for rate limiting. If you expect public traffic, add proper authentication, per-user quotas, and rate limiting before sharing the URL.
+
+## Professional profile context
 
 The app includes a professional profile prefilled from the supplied resume. Open **My professional profile → Edit profile** to update it with current work, project status, priorities, and accomplishments. Save changes in the browser. The profile is stored locally in that browser and included in each assistant request; it is not uploaded to a database. Avoid adding confidential employer or customer information unless your organization permits sending it to Groq.
 
