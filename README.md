@@ -1,131 +1,75 @@
-# Meeting Copilot (Groq + Next.js)
+# Meeting Copilot v1.1.0 — Live personalized answers
 
-A Vercel-deployable first version of a browser-based meeting copilot. It captures audio that the user explicitly shares, transcribes short segments with Groq Whisper, and uses a Groq chat model to produce private suggestions, answer questions about the meeting, and generate a recap.
+The app listens to a microphone or an explicitly shared meeting tab, sends short voice segments to Groq Whisper, detects questions or conversational prompts, and streams suggested first-person responses grounded in your resume. The transcript is secondary and collapsed by default. The AI never speaks into the meeting.
 
-## What this version does
+## Update an existing deployment
 
-- Share a browser tab with audio (for example, a Teams/Meet/Zoom meeting in a browser).
-- Optionally mix in your microphone, or use microphone-only capture.
-- Transcribe audio in short segments with `whisper-large-v3-turbo`.
-- Show a rolling transcript.
-- Generate automatic private response suggestions.
-- Ask private questions against the transcript.
-- Generate a meeting recap with decisions, action items and open questions.
-- Use a prefilled professional profile based on your resume; edit it with current project notes so suggestions are tailored to your experience.
-- Keeps the Groq key on the server; it is never sent to the browser.
+1. Extract this ZIP and copy the contents of the `groq-meeting-copilot` folder into the root of your existing GitHub repository.
+2. Keep the repository private: the default professional profile contains resume-derived information. Do not commit real environment variables or confidential work details.
+3. Commit and push. Vercel should redeploy the Next.js app. Existing `APP_PASSWORD` and `GROQ_API_KEY` values remain valid; no new variables or external services are needed.
+4. Open the deployed URL and sign in.
 
-## Important audio-capture limitations
+## Run locally
 
-This is a web app, not a native desktop app.
-
-- The user must explicitly start sharing audio. The app cannot silently listen to the computer.
-- In Chrome/Edge, choose the meeting browser tab and enable **Share tab audio** in the browser's share dialog.
-- Browser/OS support differs. Some browsers do not expose system audio, and sharing a whole screen/window may not include audio.
-- This web version cannot reliably capture every desktop app's audio (for example, a native Teams/Zoom app). A desktop companion would be needed for dependable system-wide capture.
-- If you enable the microphone while sharing tab audio, the app mixes both audio sources. This can cause echo if your meeting audio is also audible through speakers. Headphones are recommended.
-- Transcription is chunked and not word-perfect real-time. Expect a short delay; speaker diarization is not included in this first version.
-- Audio segments are sent to Groq for transcription. The app does not store audio recordings or transcript history in a database. Transcript/chat state exists in the open browser tab and is lost when you clear/close it.
-- Use this only when meeting participants and your employer's policies permit AI transcription/assistance. Inform participants and obtain required consent.
-
-## 1. Run locally
-
-Requirements: Node.js 20.9+ and npm.
+Node.js 20.9+ and npm required (Node 22 recommended).
 
 ```bash
-npm install
+npm ci
 cp .env.example .env.local
-```
-
-Edit `.env.local` and add your Groq API key:
-
-```env
-APP_PASSWORD=choose_a_long_random_password
-GROQ_API_KEY=gsk_your_real_key
-GROQ_CHAT_MODEL=llama-3.3-70b-versatile
-GROQ_TRANSCRIPTION_MODEL=whisper-large-v3-turbo
-```
-
-Then run:
-
-```bash
+# Edit .env.local, then:
 npm run dev
 ```
 
-Open http://localhost:3000.
+Open http://localhost:3000. For new Vercel deployment, create/import a private GitHub repository with the project at its root, select Next.js (automatically detected), and configure these server-side environment variables:
 
-## 2. Push to GitHub
+| Variable | Value |
+|---|---|
+| APP_PASSWORD | long unique password you choose (required) |
+| GROQ_API_KEY | your Groq key (required) |
+| GROQ_CHAT_MODEL | optional; default llama-3.3-70b-versatile |
+| GROQ_TRANSCRIPTION_MODEL | optional; default whisper-large-v3-turbo |
 
-1. Extract this ZIP.
-2. Create a new empty **private** GitHub repository (the source contains your resume-derived profile).
-3. Open a terminal in the extracted `groq-meeting-copilot` folder.
-4. Run:
+Redeploy after changing environment variables. Model availability and quota depend on your Groq account.
 
-```bash
-git init
-git add .
-git commit -m "Initial Groq meeting copilot"
-git branch -M main
-git remote add origin https://github.com/YOUR_USERNAME/YOUR_REPOSITORY.git
-git push -u origin main
-```
+## Personal AI mode
 
-Do **not** commit `.env.local`. It is ignored by `.gitignore`.
+Choose **Personal AI** to chat normally or speak using your microphone outside meetings. Text answers stream back as a conversational AI rather than a draft in your voice. Meeting and personal conversation histories are separate while the tab remains open. Switching modes pauses capture and preserves each mode’s current history in memory. No speech playback is included.
 
-## 3. Deploy to Vercel
+## Quick test
 
-1. Sign in at https://vercel.com and choose **Add New → Project**.
-2. Import your GitHub repository.
-3. Framework should be detected as Next.js.
-4. In Project Settings → Environment Variables, add:
-   - `APP_PASSWORD` = a long, unique password you choose (required)
-   - `GROQ_API_KEY` = your actual Groq key
-   - `GROQ_CHAT_MODEL` = `llama-3.3-70b-versatile` (optional)
-   - `GROQ_TRANSCRIPTION_MODEL` = `whisper-large-v3-turbo` (optional)
-5. Deploy.
-6. Open the deployed site in Chrome or Edge. Sign in with your APP_PASSWORD, then allow microphone/screen-share permissions when prompted.
-7. Use **Sign out** in the top-right corner to stop audio capture and return to the login page. Unsaved meeting notes are cleared; your saved profile remains in this browser.
+1. Type **Tell me about yourself** into **Ask or test a question** and select Answer. Verify that the answer streams and is in first person, based on your actual profile.
+2. Select Microphone only, confirm you have permission, and click Start listening. Say “Hi Raghu, how are you? Tell me about yourself.” Pause briefly.
+3. Try “How do you handle failed SQS messages?” and a related follow-up question. The large Live Answer card should update automatically. Silence and ordinary discussion should usually not replace a useful answer.
+4. Click **Open floating copilot**. On supporting desktop Chrome/Edge, this creates an always-on-top Document Picture-in-Picture window. Switch tabs and check whether updated answers arrive. On unsupported browsers it opens an ordinary popup instead, which is not always on top.
+5. To listen to a meeting, choose Shared meeting tab / system audio, select the meeting tab in the sharing dialog and enable Share tab audio. Include your mic optionally; use headphones to avoid echo.
+6. Use Pause listening to release capture and cancel queued AI calls. Resume from the main tab; browser permissions may be requested again. Sign out stops capture, closes the floating window, and clears the session cookie. Clear meeting removes transcript and answer history after confirmation.
 
-For environment-variable changes, redeploy the project.
+The floating window includes the latest question and answer, copy, text-size controls, auto-answer toggle, pause and history. It is tied to the parent tab; leave that tab open. The transcript and recap are available in the main dashboard. Profile edits apply immediately and can be saved in the same browser with **Professional profile → Edit → Save profile**.
 
-## 4. Browser support and testing
+## Architecture and practical limits
 
-Recommended: latest Google Chrome or Microsoft Edge on desktop.
-
-Test in this order:
-1. Start with **Microphone only** and say a few sentences.
-2. Confirm text appears in the transcript.
-3. Ask a question in the private assistant.
-4. End the session and test **Meeting tab audio**.
-5. In the share dialog, select the meeting tab and check **Share tab audio**.
-
-The browser may require HTTPS for media capture; Vercel deployments use HTTPS. `localhost` is also treated as a secure development origin.
-
-## Security notes
-
-The dashboard and AI endpoints require a valid signed session. The resume-derived default profile is only rendered for signed-in users, but is still part of the source repository, so keep the repository private. Browser-local profile edits are not encrypted. The app includes a password gate. Set `APP_PASSWORD` in Vercel and keep the project private to people you trust. The signed session cookie is HTTP-only, secure in production, and expires after 12 hours (verified by the server). Existing users of the original version will need to sign in again. Signing out clears this browser’s session cookie; it does not revoke independently copied tokens. This is a lightweight personal-use gate, not enterprise identity management or a substitute for rate limiting. If you expect public traffic, add proper authentication, per-user quotas, and rate limiting before sharing the URL.
-
-## Professional profile context
-
-The app includes a professional profile prefilled from the supplied resume. Open **My professional profile → Edit profile** to update it with current work, project status, priorities, and accomplishments. Save changes in the browser. The profile is stored locally in that browser and included in each assistant request; it is not uploaded to a database. Avoid adding confidential employer or customer information unless your organization permits sending it to Groq.
+- An AudioWorklet performs simple energy-based voice activity detection. It captures a segment after approximately 600 ms of quiet or splits uninterrupted speech every ~5 seconds. A 16 kHz mono WAV is sent with each segment.
+- Groq Whisper transcribes each piece; the app maintains recent text context and forwards new speech with the profile and recent answers to a streaming Groq LLM endpoint. The model decides whether a new complete question/greeting/request needs an answer or emits SKIP. Long continuous speech can cut across chunks, and detection can miss or duplicate questions. If needed use **Answer latest** or type a question.
+- This is near-real-time, not a true continuous streaming speech model. Latency varies with pauses, model speed, network, browser throttling and rate limits. No speaker identification: mixed audio may include other participants and your own speech. Answer suggestions may be inaccurate and should be reviewed before use.
+- Do not share the copilot's own tab as the meeting audio source. Tab capture requires consent and browser permission; screen/window/system audio varies by OS and browser. Native Chime/Teams/Zoom apps may not expose usable audio to a browser.
+- An always-on-top window is supported only when the browser exposes Document Picture-in-Picture. It can be closed or interrupted by the OS/browser and may be visible during screen sharing. It is not an invisible overlay and does not bypass capture, proctoring or meeting controls.
+- Audio and context go to Groq for processing. This app does not save recordings or transcripts in a database. Answer history and transcript are in memory, and cleared on reload, logout or clear meeting. The saved profile is stored in localStorage (not encrypted). The default profile is server-rendered only after authentication, but remains part of the source code.
+- Inform people and obtain required permission for recording/transcription/AI assistance. Follow company policy; avoid sending confidential or customer-protected information to external AI providers.
+- The password gate protects all AI routes and the dashboard. Sessions last 12 hours. For shared or public deployments, add managed identity, rate limiting and quotas.
 
 ## API routes
 
-- `POST /api/transcribe` — accepts multipart field `audio` and forwards it to Groq speech-to-text.
-- `POST /api/assistant` — accepts `mode: suggest | chat | summary`, transcript, and optional question/history.
+- POST /api/transcribe — multipart audio → Groq speech transcription.
+- POST /api/live — new speech, preceding context, resume and recent answers → streamed question and first-person answer, or SKIP.
+- POST /api/assistant — previous chat/suggestion/summary route; recap is retained.
+- GET / POST / DELETE /api/auth — session status, sign-in, sign-out.
 
-## Model configuration
+## Checks
 
-Default chat model: `llama-3.3-70b-versatile`.
+```bash
+npm test
+npm run lint
+npm run build
+```
 
-Default transcription model: `whisper-large-v3-turbo`.
-
-Model availability can vary by Groq account and may change. If a model is unavailable for your account, set the corresponding environment variable to a model currently available in your Groq console.
-
-## Next improvements
-
-- Native desktop audio capture for all applications.
-- Speaker labels/diarization.
-- Persistent meeting history with authentication and a database.
-- User-specific technical context / uploaded project documentation.
-- Better low-latency streaming transcription and duplicate reconciliation.
-- Rate limiting and authentication before making the app public.
+Unit checks cover fragmented SSE parsing, SKIP, interrupted replies, WAV encoding, synthetic speech/pause segmentation. Test actual meeting audio, Groq account behavior and floating-window support on your own desktop before using it in a meeting.

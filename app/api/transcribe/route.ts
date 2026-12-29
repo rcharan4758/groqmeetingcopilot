@@ -23,7 +23,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ text: "" });
     }
     // Keep uploads bounded. The browser sends short audio segments, not full recordings.
-    if (audio.size > 20 * 1024 * 1024) {
+    if (audio.size > 4 * 1024 * 1024) {
       return NextResponse.json({ error: "Audio segment is too large. Try a shorter segment." }, { status: 413 });
     }
 
@@ -37,7 +37,7 @@ export async function POST(request: NextRequest) {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}` },
       body: payload,
-      cache: "no-store"
+      cache: "no-store", signal: request.signal
     });
 
     const data = await response.json().catch(() => ({}));

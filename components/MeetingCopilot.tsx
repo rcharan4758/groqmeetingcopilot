@@ -1,499 +1,330 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { encodeWav } from "@/lib/audio";
+import { Draft, readLiveStream } from "@/lib/live-stream";
 
-type TranscriptEntry = { id: string; text: string; time: string };
-type ChatEntry = { role: "user" | "assistant"; content: string; id: string };
+type Entry = Draft & { id: number; time: string };
+type Segment = { text: string; time: string };
+type Capture = { context: AudioContext | null; streams: MediaStream[]; node: AudioWorkletNode | null };
+type PiPBrowser = Window & {documentPictureInPicture?: {requestWindow(options:{width:number;height:number}):Promise<Window>}};
+type Mode = "meeting" | "personal";
+type AnswerJob = { latest:string; context:string; manual:boolean };
+const time = () => new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
+const blankCapture = ():Capture => ({context:null,streams:[],node:null});
 
+export default function MeetingCopilot({defaultProfile}:{defaultProfile:string}) {
+  const [mode,setMode]=useState<Mode>("meeting");
+  const [source,setSource]=useState<"tab"|"mic">("tab");
+  const [includeMic,setIncludeMic]=useState(false);
+  const [consent,setConsent]=useState(false);
+  const [status,setStatus]=useState<"Ready"|"Connecting"|"Listening"|"Paused">("Ready");
+  const [profile,setProfile]=useState(defaultProfile);
+  const [profileNote,setProfileNote]=useState("");
+  const [showProfile,setShowProfile]=useState(false);
+  const [transcript,setTranscript]=useState<Segment[]>([]);
+  const [showTranscript,setShowTranscript]=useState(false);
+  const [answers,setAnswers]=useState<Entry[]>([]);
+  const [draft,setDraft]=useState<Draft|null>(null);
+  const [generating,setGenerating]=useState(false);
+  const [question,setQuestion]=useState("");
+  const [auto,setAuto]=useState(true);
+  const [font,setFont]=useState(17);
+  const [error,setError]=useState("");
+  const [floatNote,setFloatNote]=useState("");
+  const [floatHost,setFloatHost]=useState<HTMLElement|null>(null);
+  const [summary,setSummary]=useState("");
+  const [summaryBusy,setSummaryBusy]=useState(false);
+  const [signingOut,setSigningOut]=useState(false);
+  const [captureBusy,setCaptureBusy]=useState(false);
+  const [copyNote,setCopyNote]=useState("");
 
-export default function MeetingCopilot({ defaultProfile }: { defaultProfile: string }) {
-  const [signingOut, setSigningOut] = useState(false);
-  const [signOutError, setSignOutError] = useState("");
-  const [starting, setStarting] = useState(false);
-  const [source, setSource] = useState<"tab" | "mic">("tab");
-  const [includeMic, setIncludeMic] = useState(false);
-  const [status, setStatus] = useState("Ready");
-  const [isListening, setIsListening] = useState(false);
-  const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
-  const [suggestion, setSuggestion] = useState("");
-  const [chat, setChat] = useState<ChatEntry[]>([]);
-  const [question, setQuestion] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [summary, setSummary] = useState("");
-  const [showSetup, setShowSetup] = useState(true);
-  const [autoSuggest, setAutoSuggest] = useState(true);
-  const [profileContext, setProfileContext] = useState(defaultProfile);
-  const [profileSaved, setProfileSaved] = useState(false);
-  const [showProfile, setShowProfile] = useState(false);
+  const modeRef=useRef<Mode>("meeting");
+  const memories=useRef<Record<Mode,{transcript:Segment[];answers:Entry[];summary:string}>>({
+    meeting:{transcript:[],answers:[],summary:""},personal:{transcript:[],answers:[],summary:""}
+  });
+  const captureRef=useRef<Capture>(blankCapture());
+  const captureId=useRef(0);
+  const sessionId=useRef(0);
+  const active=useRef(false);
+  const connecting=useRef(false);
+  const signedOut=useRef(false);
+  const requests=useRef(new Set<AbortController>());
+  const transcriptRef=useRef<Segment[]>([]);
+  const answersRef=useRef<Entry[]>([]);
+  const profileRef=useRef(defaultProfile);
+  const autoRef=useRef(true);
+  const floatRef=useRef<Window|null>(null);
+  const transcribeQueue=useRef(Promise.resolve());
+  const backlog=useRef(0);
+  const pending=useRef<AnswerJob|null>(null);
+  const running=useRef(false);
+  const nextId=useRef(0);
+  const profileKey="meeting-copilot-profile-context";
 
-  const activeRef = useRef(false);
-  const captureGeneration = useRef(0);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const signingOutRef = useRef(false);
-  const requestsRef = useRef(new Set<AbortController>());
-  const authFetch = useCallback(async (url: string, options: RequestInit) => {
-    if (signingOutRef.current) throw new Error("Session ended.");
-    const controller = new AbortController();
-    requestsRef.current.add(controller);
-    try {
-      const response = await fetch(url, { ...options, signal: controller.signal });
-      const data = await response.json().catch(() => ({}));
-      if (response.status === 401 && data.code === "AUTH_REQUIRED") {
-        signingOutRef.current = true;
-        window.location.replace("/?expired=1");
-        throw new Error("Session expired. Please sign in again.");
-      }
-      if (!response.ok) throw new Error(data.error || "Request failed. Try again.");
-      return data;
-    } finally {
-      requestsRef.current.delete(controller);
+  const releaseCapture=useCallback(()=>{
+    captureId.current++;
+    active.current=false;connecting.current=false;
+    const capture=captureRef.current;
+    captureRef.current=blankCapture();
+    if(capture.node){capture.node.port.onmessage=null;capture.node.port.close();capture.node.disconnect();}
+    for(const stream of capture.streams) for(const track of stream.getTracks()){track.onended=null;track.stop();}
+    if(capture.context && capture.context.state!=="closed") void capture.context.close().catch(()=>{});
+    backlog.current=0;
+    transcribeQueue.current=Promise.resolve();
+  },[]);
+  const abortRequests=useCallback(()=>{
+    sessionId.current++;
+    for(const controller of requests.current) controller.abort();
+    requests.current.clear();
+    pending.current=null;running.current=false;
+  },[]);
+  const closeFloat=useCallback(()=>{
+    floatRef.current?.close();floatRef.current=null;setFloatHost(null);
+  },[]);
+  const pause=useCallback(()=>{
+    releaseCapture();abortRequests();setStatus("Paused");setGenerating(false);setDraft(null);setCaptureBusy(false);setSummaryBusy(false);
+  },[abortRequests,releaseCapture]);
+  const expire=useCallback(()=>{
+    signedOut.current=true;releaseCapture();abortRequests();closeFloat();
+    window.location.replace("/?expired=1");
+  },[abortRequests,closeFloat,releaseCapture]);
+  const api=useCallback(async (path:string,init:RequestInit,controller:AbortController)=>{
+    const response=await fetch(path,{...init,signal:controller.signal,cache:"no-store"});
+    if(!response.ok) {
+      const body=await response.json().catch(()=>({}));
+      if(response.status===401 && body.code==="AUTH_REQUIRED") expire();
+      throw new Error(body.error || "Request failed. Try again.");
     }
-  }, []);
-  const streamRef = useRef<MediaStream | null>(null);
-  const micRef = useRef<MediaStream | null>(null);
-  const audioContextRef = useRef<AudioContext | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const transcriptRef = useRef("");
-  const lastSuggestionAtRef = useRef(0);
-  const suggestionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const queueRef = useRef(Promise.resolve());
+    return response;
+  },[expire]);
+  useEffect(()=>{
+    try{const stored=localStorage.getItem(profileKey);if(stored!==null){profileRef.current=stored;setProfile(stored);}}catch{}
+    return ()=>{releaseCapture();abortRequests();floatRef.current?.close();floatRef.current=null;};
+  },[releaseCapture,abortRequests]);
 
-  useEffect(() => {
-    try {
-      const savedProfile = window.localStorage.getItem("meeting-copilot-profile-context");
-      if (savedProfile !== null) setProfileContext(savedProfile);
-    } catch { /* local storage may be unavailable */ }
-  }, []);
-
-  const fullTranscript = transcript.map((entry) => entry.text).join(" ");
-  useEffect(() => { transcriptRef.current = fullTranscript; }, [fullTranscript]);
-
-  const requestAssistant = useCallback(async (mode: "suggest" | "chat" | "summary", questionText = "") => {
-    const data = await authFetch("/api/assistant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mode,
-        transcript: transcriptRef.current,
-        question: questionText,
-        history: chat.slice(-6).map(({ role, content }) => ({ role, content })),
-        profileContext
-      })
-    });
-    return String(data.answer || "");
-  }, [chat, profileContext, authFetch]);
-
-  const saveProfile = () => {
-    try {
-      window.localStorage.setItem("meeting-copilot-profile-context", profileContext);
-      setProfileSaved(true);
-      window.setTimeout(() => setProfileSaved(false), 2200);
-    } catch {
-      setError("Could not save your profile in this browser. Check browser storage settings.");
-    }
-  };
-
-  const resetProfile = () => {
-    setProfileContext(defaultProfile);
-    try { window.localStorage.removeItem("meeting-copilot-profile-context"); } catch { /* ignore */ }
-    setProfileSaved(false);
-  };
-
-  const queueSuggestion = useCallback(() => {
-    if (!autoSuggest || !activeRef.current) return;
-    if (suggestionTimerRef.current) clearTimeout(suggestionTimerRef.current);
-    suggestionTimerRef.current = setTimeout(async () => {
-      const current = transcriptRef.current;
-      if (current.length < 35 || current.length - lastSuggestionAtRef.current < 80) return;
-      lastSuggestionAtRef.current = current.length;
-      try {
-        const result = await requestAssistant("suggest");
-        if (activeRef.current && result) setSuggestion(result);
-      } catch (e) {
-        console.error(e);
-      }
-    }, 2600);
-  }, [autoSuggest, requestAssistant]);
-
-  const transcribeBlob = useCallback(async (blob: Blob) => {
-    if (blob.size < 1500) return;
-    const form = new FormData();
-    form.append("audio", blob, "meeting-segment.webm");
-    const data = await authFetch("/api/transcribe", { method: "POST", body: form });
-    if (signingOutRef.current) return;
-    const text = String(data.text || "").trim();
-    if (!text) return;
-
-    setTranscript((current) => {
-      // Whisper chunks can repeat a few words at segment boundaries; remove a short overlap.
-      const previous = current[current.length - 1]?.text || "";
-      const wordsA = previous.split(/\s+/);
-      const wordsB = text.split(/\s+/);
-      let overlap = 0;
-      for (let n = Math.min(8, wordsA.length, wordsB.length); n > 0; n--) {
-        if (wordsA.slice(-n).join(" ").toLowerCase() === wordsB.slice(0, n).join(" ").toLowerCase()) {
-          overlap = n;
-          break;
-        }
-      }
-      const cleaned = wordsB.slice(overlap).join(" ").trim();
-      if (!cleaned) return current;
-      return [...current, {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        text: cleaned,
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-      }];
-    });
-  }, [authFetch]);
-
-  const startRecorderLoop = useCallback(async (audioStream: MediaStream) => {
-    activeRef.current = true;
-    setIsListening(true);
-    setStatus("Listening to meeting audio");
-
-    const generation = captureGeneration.current;
-    const loop = async () => {
-      if (!activeRef.current || generation !== captureGeneration.current || signingOutRef.current) return;
-      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      let recorder: MediaRecorder;
-      try {
-        recorder = new MediaRecorder(audioStream, { mimeType });
-      } catch {
-        recorder = new MediaRecorder(audioStream);
-      }
-      recorderRef.current = recorder;
-      const chunks: BlobPart[] = [];
-      const stopped = new Promise<void>((resolve) => {
-        recorder.ondataavailable = (event) => {
-          if (event.data.size > 0) chunks.push(event.data);
-        };
-        recorder.onstop = () => resolve();
-        recorder.onerror = () => resolve();
-      });
-
-      recorder.start();
-      timerRef.current = setTimeout(() => {
-        if (recorder.state !== "inactive") recorder.stop();
-      }, 7000);
-      await stopped;
-      if (generation !== captureGeneration.current) return;
-      recorderRef.current = null;
-      if (timerRef.current) clearTimeout(timerRef.current);
-
-      if (activeRef.current && !signingOutRef.current && chunks.length) {
-        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-        // Process segments in order to keep transcript chronology stable.
-        queueRef.current = queueRef.current
-          .then(() => { if (generation === captureGeneration.current && !signingOutRef.current) return transcribeBlob(blob); })
-          .then(() => { if (generation === captureGeneration.current) queueSuggestion(); })
-          .catch((e) => {
-            console.error(e);
-            setError(e instanceof Error ? e.message : "Audio transcription failed.");
+  const drainAnswers=useCallback(async ()=>{
+    if(running.current || signedOut.current) return;
+    const generation=sessionId.current;
+    running.current=true;
+    try{
+      while(pending.current && generation===sessionId.current){
+        const job=pending.current;pending.current=null;
+        const controller=new AbortController();requests.current.add(controller);
+        setGenerating(true);setDraft(null);
+        try{
+          const response=await api("/api/live",{
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({...job,mode:modeRef.current,profileContext:profileRef.current,history:answersRef.current.slice(-6)})
+          },controller);
+          if(!response.body) throw new Error("No answer stream received.");
+          const result=await readLiveStream(response.body,(partial)=>{
+            if(generation===sessionId.current)setDraft(partial);
           });
+          if(result && generation===sessionId.current){
+            const entry={...result,id:++nextId.current,time:time()};
+            answersRef.current=[entry,...answersRef.current].slice(0,100);
+            setAnswers(answersRef.current);
+          }
+        }catch(e){
+          if(!controller.signal.aborted && generation===sessionId.current)setError(e instanceof Error?e.message:"Answer failed.");
+        }finally{
+          requests.current.delete(controller);
+          if(generation===sessionId.current){setDraft(null);setGenerating(false);}
+        }
       }
-      if (activeRef.current) void loop();
+    }finally{if(generation===sessionId.current)running.current=false;}
+  },[api]);
+  const enqueue=useCallback((job:AnswerJob)=>{
+    if(signedOut.current) return;
+    const old=pending.current;
+    // Coalesce speech while an answer is streaming. Manual questions take precedence.
+    if(old && !job.manual && old.manual) return;
+    pending.current=old && !job.manual && !old.manual ? {...job, latest:(old.latest+" "+job.latest).slice(-6000),context:old.context} : job;
+    void drainAnswers();
+  },[drainAnswers]);
+
+  const submitAudio=useCallback((samples:Float32Array,rate:number,id:number)=>{
+    if(!active.current || id!==captureId.current || signedOut.current)return;
+    if(backlog.current>=8){setError("Transcription is falling behind. Some audio was skipped; try pausing and resuming.");return;}
+    backlog.current++;
+    transcribeQueue.current=transcribeQueue.current.then(async()=>{
+      if(!active.current || id!==captureId.current) return;
+      const controller=new AbortController();requests.current.add(controller);
+      try{
+        const form=new FormData();form.append("audio",encodeWav(samples,rate),"speech.wav");
+        const response=await api("/api/transcribe",{method:"POST",body:form},controller);
+        const data=await response.json();
+        if(id!==captureId.current || !active.current)return;
+        const text=String(data.text || "").trim();
+        if(!text)return;
+        const earlier=transcriptRef.current.map(s=>s.text).join("\n").slice(-14000);
+        transcriptRef.current=[...transcriptRef.current,{text,time:time()}].slice(-500);
+        setTranscript(transcriptRef.current);
+        if(autoRef.current) enqueue({latest:text,context:earlier,manual:false});
+      }catch(e){
+        if(!controller.signal.aborted && id===captureId.current)setError(e instanceof Error?e.message:"Speech recognition failed.");
+      }finally{requests.current.delete(controller);if(id===captureId.current)backlog.current=Math.max(0,backlog.current-1);}
+    });
+  },[api,enqueue]);
+
+  const start=async()=>{
+    if(!consent || connecting.current || active.current || signedOut.current)return;
+    setError("");setStatus("Connecting");setCaptureBusy(true);
+    connecting.current=true;
+    const id=++captureId.current;
+    const capture=blankCapture();captureRef.current=capture;
+    const stale=()=>id!==captureId.current || signedOut.current;
+    const add=(stream:MediaStream)=>{
+      if(stale()){stream.getTracks().forEach(track=>track.stop());return false;}
+      capture.streams.push(stream);return true;
     };
-
-    void loop();
-  }, [queueSuggestion, transcribeBlob]);
-
-  const start = async () => {
-    if (starting || signingOutRef.current || activeRef.current) return;
-    setStarting(true);
-    const generation = ++captureGeneration.current;
-    const cancelled = () => generation !== captureGeneration.current || signingOutRef.current;
-    setError("");
-    setSummary("");
-    try {
-      let displayStream: MediaStream | null = null;
-      let microphoneStream: MediaStream | null = null;
-
-      if (source === "tab") {
-        if (!navigator.mediaDevices?.getDisplayMedia) {
-          throw new Error("This browser does not support tab audio sharing. Try the latest Chrome or Edge.");
-        }
-        displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: true
-        });
-        if (cancelled()) { displayStream.getTracks().forEach(track => track.stop()); return; }
-        streamRef.current = displayStream;
-        if (displayStream.getAudioTracks().length === 0) {
-          displayStream.getTracks().forEach((track) => track.stop());
-          throw new Error("No shared audio was received. In the share dialog, choose your meeting tab and enable 'Share tab audio'.");
-        }
+    try{
+      if(source==="tab"){
+        if(!navigator.mediaDevices?.getDisplayMedia)throw new Error("Use desktop Chrome or Edge for shared tab audio.");
+        const stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:true});
+        if(!add(stream))return;
+        if(!stream.getAudioTracks().length)throw new Error("No audio was shared. Select the meeting tab and enable Share tab audio.");
       }
-
-      if (source === "mic" || includeMic) {
-        microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (cancelled()) { microphoneStream.getTracks().forEach(track => track.stop()); return; }
-        micRef.current = microphoneStream;
+      if(source==="mic" || includeMic){
+        const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+        if(!add(stream))return;
       }
-
-      const context = new AudioContext();
-      audioContextRef.current = context;
+      if(stale())return;
+      const context=new AudioContext();capture.context=context;
       await context.resume();
-      if (cancelled()) return;
-      const destination = context.createMediaStreamDestination();
-
-      if (displayStream) {
-        const displayAudio = new MediaStream(displayStream.getAudioTracks());
-        context.createMediaStreamSource(displayAudio).connect(destination);
-        streamRef.current = displayStream;
+      await context.audioWorklet.addModule("/speech-capture.js");
+      if(stale())return;
+      const node=new AudioWorkletNode(context,"speech-capture");capture.node=node;
+      const mixer=context.createGain();
+      mixer.gain.value=capture.streams.length>1?.5:1;
+      for(const stream of capture.streams){
+        context.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(mixer);
+        for(const track of stream.getTracks())track.onended=()=>{if(id===captureId.current)pause();};
       }
-      if (microphoneStream) {
-        context.createMediaStreamSource(microphoneStream).connect(destination);
-      }
-
-      const combined = destination.stream;
-      if (!combined.getAudioTracks().length) throw new Error("No audio source is available.");
-      setShowSetup(false);
-      await startRecorderLoop(combined);
-
-      if (displayStream) {
-        displayStream.getVideoTracks().forEach((track) => {
-          track.onended = () => stop();
-        });
-      }
-    } catch (e) {
-      if (!cancelled()) {
-        stop();
-        setError(e instanceof Error ? e.message : "Could not start audio capture.");
-      }
-    } finally {
-      setStarting(false);
+      mixer.connect(node);
+      const silent=context.createGain();silent.gain.value=0;node.connect(silent).connect(context.destination);
+      node.port.onmessage=(event:MessageEvent<{samples:Float32Array;rate:number}>)=>submitAudio(event.data.samples,event.data.rate,id);
+      node.onprocessorerror=()=>{if(id===captureId.current){pause();setError("Audio processing stopped. Start listening again.");}};
+      active.current=true;setStatus("Listening");
+    }catch(e){
+      if(!stale()){releaseCapture();setCaptureBusy(false);setStatus("Ready");setError(e instanceof Error?e.message:"Could not capture audio.");}
+    }finally{
+      if(id===captureId.current){connecting.current=false;setCaptureBusy(false);}
     }
   };
-
-  const stop = useCallback(() => {
-    captureGeneration.current++;
-    activeRef.current = false;
-    setIsListening(false);
-    setStatus("Paused");
-    if (timerRef.current) clearTimeout(timerRef.current);
-    if (recorderRef.current?.state === "recording" || recorderRef.current?.state === "paused") recorderRef.current.stop();
-    recorderRef.current = null;
-    if (suggestionTimerRef.current) clearTimeout(suggestionTimerRef.current);
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    micRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    micRef.current = null;
-    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
-      void audioContextRef.current.close();
-    }
-    audioContextRef.current = null;
-  }, []);
-
-  useEffect(() => () => {
-    captureGeneration.current++;
-    activeRef.current = false;
-    if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
-    if (suggestionTimerRef.current) clearTimeout(suggestionTimerRef.current);
-    requestsRef.current.forEach(controller => controller.abort());
-    if (timerRef.current) clearTimeout(timerRef.current);
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    micRef.current?.getTracks().forEach((track) => track.stop());
-    if (audioContextRef.current && audioContextRef.current.state !== "closed") {
-      void audioContextRef.current.close();
-    }
-  }, []);
-
-  const signOut = async () => {
-    if (signingOutRef.current) return;
-    signingOutRef.current = true;
-    setSigningOut(true);
-    setSignOutError("");
-    stop();
-    requestsRef.current.forEach(controller => controller.abort());
-    try {
-      const response = await fetch("/api/auth", { method: "DELETE", cache: "no-store" });
-      if (!response.ok) throw new Error("Sign out failed. Please try again.");
-      window.location.replace("/");
-    } catch (e) {
-      signingOutRef.current = false;
-      setSigningOut(false);
-      setSignOutError(e instanceof Error ? e.message : "Sign out failed. Please try again.");
-    }
+  const switchMode=(next:Mode)=>{
+    if(next===modeRef.current)return;
+    memories.current[modeRef.current]={transcript:transcriptRef.current,answers:answersRef.current,summary};
+    pause();
+    modeRef.current=next;setMode(next);
+    const saved=memories.current[next];
+    transcriptRef.current=saved.transcript;answersRef.current=saved.answers;
+    setTranscript(saved.transcript);setAnswers(saved.answers);setSummary(saved.summary);
+    setSource(next==="personal"?"mic":"tab");setIncludeMic(false);setConsent(false);
+    setAuto(true);autoRef.current=true;setStatus("Ready");setQuestion("");setError("");setCopyNote("");
   };
-
-  const ask = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!question.trim()) return;
-    const q = question.trim();
-    setQuestion("");
-    setChat((items) => [...items, { role: "user", content: q, id: `u-${Date.now()}` }]);
-    setBusy(true);
-    try {
-      const answer = await requestAssistant("chat", q);
-      setChat((items) => [...items, { role: "assistant", content: answer, id: `a-${Date.now()}` }]);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not get an answer.");
-    } finally {
-      setBusy(false);
-    }
+  const manualAnswer=(event?:FormEvent)=>{
+    event?.preventDefault();
+    const latest=question.trim();
+    if(!latest || generating)return;
+    setError("");setQuestion("");
+    enqueue({latest,context:transcriptRef.current.map(s=>s.text).join("\n"),manual:true});
   };
-
-  const makeSummary = async () => {
-    setBusy(true);
+  const answerLatest=()=>{
+    if(generating || !transcriptRef.current.length)return;
     setError("");
-    try {
-      setSummary(await requestAssistant("summary"));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not summarize.");
-    } finally {
-      setBusy(false);
-    }
+    const segments=transcriptRef.current;
+    enqueue({latest:segments.slice(-3).map(s=>s.text).join(" "),context:segments.slice(0,-3).map(s=>s.text).join("\n"),manual:true});
   };
-
-  const clearMeeting = () => {
-    stop();
-    setTranscript([]);
-    setSuggestion("");
-    setChat([]);
-    setSummary("");
-    transcriptRef.current = "";
-    lastSuggestionAtRef.current = 0;
-    setShowSetup(true);
-    setStatus("Ready");
+  const openFloat=async()=>{
+    if(floatRef.current && !floatRef.current.closed){floatRef.current.focus();return;}
+    setFloatNote("");
+    try{
+      const pip=(window as PiPBrowser).documentPictureInPicture;
+      const popup=pip?await pip.requestWindow({width:430,height:520}):window.open("","meeting-copilot-float","popup,width=430,height=520");
+      if(!popup)throw new Error("Allow pop-ups or use Chrome for always-on-top mode.");
+      if(signedOut.current){popup.close();return;}
+      floatRef.current=popup;
+      popup.document.title="Meeting Copilot • Live answers";
+      popup.document.documentElement.lang="en";
+      for(const style of document.querySelectorAll("link[rel=stylesheet],style"))popup.document.head.appendChild(style.cloneNode(true));
+      popup.document.body.className="float-body";
+      const host=popup.document.createElement("div");popup.document.body.replaceChildren(host);
+      setFloatHost(host);
+      if(!pip)setFloatNote("Opened a regular pop-up. This browser does not support always-on-top. Use side-by-side windows or desktop Chrome.");
+      popup.addEventListener("pagehide",()=>{if(floatRef.current===popup){floatRef.current=null;setFloatHost(null);}},{once:true});
+    }catch(e){setFloatNote(e instanceof Error?e.message:"Could not open floating mode.");}
   };
-
-  return (
-    <main className="app-shell">
-      <header className="topbar">
-        <a className="brand" href="#"><span className="brand-mark">✳</span><span>Meeting<span className="brand-light">Copilot</span></span></a>
-        <div className="topbar-right"><span className="privacy-dot" /> Private session <span className="topbar-divider">|</span><span className="powered">Powered by Groq</span><button className="small-button sign-out" onClick={signOut} disabled={signingOut}>{signingOut ? "Signing out…" : "Sign out"}</button></div>
-      </header>
-      {signOutError && <div className="error-box" role="alert">{signOutError}</div>}
-
-      <section className="hero">
-        <div className="eyebrow"><span className="eyebrow-line" /> YOUR REAL-TIME MEETING ASSISTANT</div>
-        <h1>Stay present.<br /><span>Think one step ahead.</span></h1>
-        <p className="hero-copy">A private AI copilot that follows the conversation, explains the context, and helps you find the right words.</p>
-      </section>
-
-      <section className="panel profile-panel">
-        <div className="profile-heading">
-          <div><div className="panel-kicker">PERSONAL CONTEXT</div><h2>My professional profile</h2><p className="muted small">Your resume has been converted into a working profile. Edit it with current projects, priorities, and recent accomplishments.</p></div>
-          <button className="small-button" onClick={() => setShowProfile((value) => !value)}>{showProfile ? "Hide profile" : "Edit profile"}</button>
-        </div>
-        {showProfile && <div className="profile-editor">
-          <textarea value={profileContext} onChange={(e) => setProfileContext(e.target.value)} aria-label="Professional profile and work context" />
-          <div className="profile-actions"><span className="fine-print profile-note">Saved in this browser only. Sent to Groq with assistant requests to personalize suggestions.</span><button className="text-button" onClick={resetProfile}>Reset to resume profile</button><button className="small-button" onClick={saveProfile}>{profileSaved ? "Saved ✓" : "Save profile"}</button></div>
-        </div>}
-      </section>
-
-      <section className="workspace">
-        <div className="left-column">
-          <div className="panel session-panel">
-            <div className="panel-heading">
-              <div><div className="panel-kicker">SESSION</div><h2>Meeting audio</h2></div>
-              <span className={`status-pill ${isListening ? "live" : ""}`}><span className="status-dot" />{status}</span>
-            </div>
-
-            {showSetup && !isListening ? (
-              <div className="setup-content">
-                <p className="muted">Choose what the copilot should hear. Your browser will ask for permission.</p>
-                <label className={`source-option ${source === "tab" ? "selected" : ""}`}>
-                  <input type="radio" name="source" checked={source === "tab"} onChange={() => setSource("tab")} />
-                  <span className="source-icon">▣</span>
-                  <span className="source-text"><strong>Meeting tab audio</strong><small>Share your Chime, Teams, Zoom or Meet browser tab and enable tab audio.</small></span>
-                </label>
-                <label className={`source-option ${source === "mic" ? "selected" : ""}`}>
-                  <input type="radio" name="source" checked={source === "mic"} onChange={() => setSource("mic")} />
-                  <span className="source-icon">⌁</span>
-                  <span className="source-text"><strong>Microphone only</strong><small>Capture nearby conversation through your computer microphone.</small></span>
-                </label>
-                {source === "tab" && (
-                  <label className="toggle-row">
-                    <input type="checkbox" checked={includeMic} onChange={(e) => setIncludeMic(e.target.checked)} />
-                    <span>Also include my microphone</span>
-                  </label>
-                )}
-                <button className="primary-button full" onClick={start} disabled={starting || signingOut}>{starting ? "Connecting…" : "Start listening"} <span>→</span></button>
-                <p className="fine-print">Audio is sent to your configured Groq account for transcription. This app does not save audio recordings.</p>
-              </div>
-            ) : (
-              <div className="active-session">
-                <div className="waveform" aria-label="Audio session active">
-                  {Array.from({ length: 34 }).map((_, i) => <i key={i} style={{ animationDelay: `${(i % 9) * -0.13}s`, height: `${12 + ((i * 17) % 35)}px` }} />)}
-                </div>
-                <p className="listening-title">{isListening ? "Listening to the conversation" : "Session stopped"}</p>
-                <p className="muted small">Transcription is processed in short audio segments.</p>
-                {isListening ? <button className="secondary-button full" onClick={stop}>Stop listening</button> : <button className="primary-button full" onClick={() => setShowSetup(true)} disabled={signingOut}>Resume listening</button>}
-                <button className="text-button" onClick={clearMeeting}>End session & clear notes</button>
-              </div>
-            )}
-            {error && <div className="error-box" role="alert">{error}</div>}
-          </div>
-
-          <div className="panel transcript-panel">
-            <div className="panel-heading">
-              <div><div className="panel-kicker">LIVE CAPTURE</div><h2>Meeting transcript</h2></div>
-              <span className="count-label">{transcript.length} segments</span>
-            </div>
-            <div className="transcript-feed">
-              {transcript.length === 0 ? (
-                <div className="empty-state"><div className="empty-icon">≋</div><strong>Your transcript will appear here</strong><span>Start a session and share meeting audio to see the conversation.</span></div>
-              ) : transcript.map((entry) => (
-                <article className="transcript-entry" key={entry.id}>
-                  <time>{entry.time}</time><p>{entry.text}</p>
-                </article>
-              ))}
-            </div>
-            {transcript.length > 0 && <div className="transcript-footer"><span>Latest transcript appears at the bottom</span><button onClick={() => navigator.clipboard?.writeText(fullTranscript)}>Copy transcript</button></div>}
-          </div>
-        </div>
-
-        <div className="right-column">
-          <div className="panel suggestions-panel">
-            <div className="panel-heading">
-              <div><div className="panel-kicker">REAL-TIME INTELLIGENCE</div><h2>Copilot suggestions</h2></div>
-              <span className="sparkle">✳</span>
-            </div>
-            <label className="toggle-row compact">
-              <input type="checkbox" checked={autoSuggest} onChange={(e) => setAutoSuggest(e.target.checked)} />
-              <span>Generate suggestions automatically</span>
-            </label>
-            <div className="suggestion-content">
-              {suggestion ? (
-                <div className="answer-text">{suggestion.split("\n").map((line, i) => line.trim() ? <p key={i}>{line}</p> : <br key={i} />)}</div>
-              ) : (
-                <div className="empty-state suggestion-empty"><div className="empty-icon">✧</div><strong>Useful suggestions, right on time</strong><span>As the conversation develops, the copilot will suggest concise responses or useful context.</span></div>
-              )}
-            </div>
-            <div className="panel-bottom-note">Suggestions are private to this browser window.</div>
-          </div>
-
-          <div className="panel ask-panel">
-            <div className="panel-heading">
-              <div><div className="panel-kicker">PRIVATE ASSISTANT</div><h2>Ask about the meeting</h2></div>
-            </div>
-            <div className="chat-feed">
-              {chat.length === 0 ? <div className="chat-placeholder">Try: “What is my manager asking me to deliver?”</div> : chat.map((item) => (
-                <div className={`chat-message ${item.role}`} key={item.id}><span>{item.role === "user" ? "YOU" : "COPILOT"}</span><p>{item.content}</p></div>
-              ))}
-              {busy && <div className="thinking"><span /> Thinking through the context…</div>}
-            </div>
-            <form className="ask-form" onSubmit={ask}>
-              <input value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Ask a private question…" aria-label="Ask a question about the meeting" />
-              <button type="submit" disabled={busy || !question.trim()} aria-label="Send question">↑</button>
-            </form>
-          </div>
-
-          <div className="panel summary-panel">
-            <div className="summary-row"><div><div className="panel-kicker">AFTER THE MEETING</div><h2>Meeting recap</h2></div><button className="small-button" onClick={makeSummary} disabled={busy || transcript.length === 0}>Generate ↗</button></div>
-            {summary ? <div className="answer-text summary-text">{summary.split("\n").map((line, i) => line.trim() ? <p key={i}>{line}</p> : <br key={i} />)}</div> : <p className="muted small">Create a summary of key points, decisions, action items and open questions.</p>}
-          </div>
-        </div>
-      </section>
-
-      <footer className="footer">
-        <span>Meeting Copilot · Built with Next.js + Groq</span>
-        <span>Use only where meeting recording/transcription is permitted. Inform participants and follow your organization&apos;s policies.</span>
-      </footer>
-    </main>
+  const signOut=async()=>{
+    if(signedOut.current)return;
+    signedOut.current=true;setSigningOut(true);pause();closeFloat();
+    try{
+      const response=await fetch("/api/auth",{method:"DELETE",cache:"no-store"});
+      if(!response.ok)throw new Error("Sign out failed. Try again.");
+      window.location.replace("/");
+    }catch(e){signedOut.current=false;setSigningOut(false);setError(e instanceof Error?e.message:"Sign out failed.");}
+  };
+  const clearMeeting=()=>{
+    if(!window.confirm("Clear the current conversation and answers? Your saved profile will be kept."))return;
+    pause();transcriptRef.current=[];answersRef.current=[];setTranscript([]);setAnswers([]);setSummary("");setError("");setStatus("Ready");
+  };
+  const saveProfile=()=>{
+    try{localStorage.setItem(profileKey,profile);setProfileNote("Saved on this browser.");}
+    catch{setProfileNote("Browser storage is unavailable. Changes apply to this session only.");}
+  };
+  const recap=async()=>{
+    if(!transcript.length || summaryBusy)return;
+    const generation=sessionId.current,controller=new AbortController();requests.current.add(controller);setSummaryBusy(true);
+    try{
+      const response=await api("/api/assistant",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:"summary",transcript:transcriptRef.current.map(s=>s.text).join("\n"),profileContext:profileRef.current})},controller);
+      const data=await response.json();if(generation===sessionId.current)setSummary(String(data.answer||""));
+    }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:"Recap failed.");}
+    finally{requests.current.delete(controller);if(generation===sessionId.current)setSummaryBusy(false);}
+  };
+  const current=draft||answers[0];
+  const copy=async(doc?:Window)=>{
+    if(!current?.answer)return;
+    try{await (doc||window).navigator.clipboard.writeText(current.answer);setCopyNote("Copied");}
+    catch{setCopyNote("Select and copy the text manually.");}
+  };
+  const answerCard=(floating=false)=>(
+    <div className={floating?"float-card":"live-card"}>
+      <div className="live-head"><div><div className="live-label">LIVE ANSWER</div><h2>{generating?"Thinking…":mode==="personal"?"AI response":"Your suggested response"}</h2></div><span className={status==="Listening"?"live-indicator active":"live-indicator"}><i/>{status}</span></div>
+      {current?<><div className="detected"><span>{mode==="personal"?"You asked":"Question"}</span><strong>{current.question}</strong></div><div className="response-text" style={{fontSize:font}} aria-live="polite">{current.answer || "Preparing a response…"}{draft&&<span className="stream-caret">▍</span>}</div></>:<div className="answer-empty"><span className="answer-symbol" aria-hidden="true">✳</span><h3>{mode==="personal"?"How can I help?":"Ready for the next question"}</h3><p>{mode==="personal"?"Type below or start your microphone to talk to your AI assistant.":"Speak or share meeting audio. A suggested first-person response will appear here automatically."}</p></div>}
+      <div className="answer-tools"><button className="quiet" disabled={!current?.answer} onClick={()=>void copy(floating?floatRef.current||undefined:undefined)}>Copy answer</button><button className="quiet" disabled={!transcript.length||generating} onClick={answerLatest}>Answer latest</button><button className="quiet" aria-label="Smaller answer text" onClick={()=>setFont(v=>Math.max(13,v-1))}>A−</button><button className="quiet" aria-label="Larger answer text" onClick={()=>setFont(v=>Math.min(28,v+1))}>A+</button></div>
+      {copyNote&&<p className="status-message" role="status">{copyNote}</p>}
+      {floating&&<><div className="float-controls"><button className="quiet" onClick={()=>{autoRef.current=!auto;setAuto(!auto);if(auto && pending.current && !pending.current.manual)pending.current=null;}}>{auto?"Auto answers on":"Auto answers off"}</button><button className="quiet" disabled={status!=="Listening"&&status!=="Connecting"} onClick={pause}>Pause capture</button><button className="quiet" onClick={closeFloat}>Close</button></div><p className="muted small">{status==="Paused"?"Resume from the main tab.":status==="Ready"?"Start listening from the main tab.":mode==="personal"?"Speak naturally or ask in the main tab.":"Review suggestions before responding."}</p>{error&&<div className="error-box" role="alert">{error}</div>}{answers.length>1&&<details className="float-history"><summary>Previous answers</summary>{answers.slice(1,6).map(a=><div key={a.id}><strong>{a.question}</strong><p>{a.answer}</p></div>)}</details>}</>}
+    </div>
   );
+  return <main className="copilot-shell">
+    <header className="copilot-top"><div className="brand"><span className="brand-mark">✳</span> Meeting Copilot</div><div className="top-actions"><span className="powered">Groq</span><button className="quiet" onClick={signOut} disabled={signingOut}>{signingOut?"Signing out…":"Sign out"}</button></div></header>
+    <section className="copilot-title"><div><h1>{mode==="personal"?"Your personal AI":"Think clearly. Respond naturally."}</h1><p>{mode==="personal"?"Talk to your AI or type a question.":"Live, personal answer suggestions based on your experience."}</p></div><button className="primary-button float-launch" onClick={()=>void openFloat()}>{floatHost?"Focus floating copilot":"Open floating copilot ↗"}</button></section>
+    <div className="mode-switch" role="group" aria-label="Assistant mode"><button className={mode==="meeting"?"selected":""} aria-pressed={mode==="meeting"} onClick={()=>switchMode("meeting")}>Meeting copilot</button><button className={mode==="personal"?"selected":""} aria-pressed={mode==="personal"} onClick={()=>switchMode("personal")}>Personal AI</button></div>
+    {floatNote&&<p className="status-message" role="status">{floatNote}</p>}
+    {error&&<div className="error-box global-error" role="alert">{error}<button className="quiet" onClick={()=>setError("")}>Dismiss</button></div>}
+    <div className="copilot-grid">
+      <section className="answer-column">
+        {answerCard()}
+        <form className="panel quick-question" onSubmit={manualAnswer}><label htmlFor="manual-question">{mode==="personal"?"Chat with your AI":"Ask or test a question"}</label><div className="question-row"><input id="manual-question" value={question} onChange={e=>setQuestion(e.target.value)} placeholder={mode==="personal"?"Ask me anything…":"Tell me about yourself…"} /><button className="primary-button" disabled={!question.trim()||generating}>Answer</button></div></form>
+        <div className="panel history-card"><div className="section-heading"><h2>Answer history</h2><span>{answers.length} answers</span></div>{!answers.length?<p className="muted">Completed responses will appear here.</p>:answers.map(a=><article className="history-entry" key={a.id}><div><time>{a.time}</time><strong>{a.question}</strong></div><p>{a.answer}</p></article>)}</div>
+      </section>
+      <aside className="side-column">
+        <section className="panel control-card"><div className="section-heading"><h2>Audio session</h2><span className={status==="Listening"?"live-indicator active":"live-indicator"}><i/>{status}</span></div>
+          <label className="field-label" htmlFor="source">Listen to</label><select id="source" value={source} onChange={e=>setSource(e.target.value as "tab"|"mic")} disabled={status==="Listening"||captureBusy}>{mode==="meeting"&&<option value="tab">Shared meeting tab / system audio</option>}<option value="mic">Microphone only</option></select>
+          {source==="tab"&&<label className="check-line"><input type="checkbox" checked={includeMic} onChange={e=>setIncludeMic(e.target.checked)} disabled={status==="Listening"||captureBusy}/> Include my microphone</label>}
+          <label className="check-line"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)} disabled={status==="Listening"||captureBusy}/> {mode==="personal"?"I agree to send my microphone audio to Groq.":"I have permission to capture and process this conversation."}</label>
+          {status==="Listening"||status==="Connecting"?<button className="secondary-button wide" onClick={pause}>Pause listening</button>:<button className="primary-button wide" disabled={!consent||captureBusy||signingOut} onClick={()=>void start()}>{status==="Paused"?"Resume listening":"Start listening"}</button>}
+          <label className="check-line auto-switch"><input type="checkbox" checked={auto} onChange={e=>{autoRef.current=e.target.checked;setAuto(e.target.checked);if(!e.target.checked && pending.current && !pending.current.manual)pending.current=null;}}/> Generate answers automatically</label>
+          <p className="muted">{mode==="personal"?"Speak through your microphone. Replies appear in text.":"Choose the Chime, Meet, Zoom or Teams tab and enable sharing audio. Headphones are recommended if mixing your mic."}</p><button className="quiet" onClick={clearMeeting}>{mode==="personal"?"Clear chat":"Clear meeting"}</button>
+        </section>
+        <section className="panel control-card"><div className="section-heading"><h2>Professional profile</h2><button className="quiet" onClick={()=>setShowProfile(v=>!v)}>{showProfile?"Hide":"Edit"}</button></div><p className="muted">Resume and current work context used for first-person answers.</p>{showProfile&&<><textarea aria-label="Professional profile and work context" value={profile} onChange={e=>{profileRef.current=e.target.value;setProfile(e.target.value);}}/><div className="answer-tools"><button className="small-button" onClick={saveProfile}>Save profile</button><button className="quiet" onClick={()=>{profileRef.current=defaultProfile;setProfile(defaultProfile);try{localStorage.removeItem(profileKey);}catch{}setProfileNote("Restored resume profile.");}}>Reset</button></div><p className="status-message">{profileNote}</p></>}</section>
+        <section className="panel control-card"><div className="section-heading"><h2>Transcript</h2><button className="quiet" onClick={()=>setShowTranscript(v=>!v)}>{showTranscript?"Hide":"Show"}</button></div><p className="muted">{transcript.length} speech segments · Background context</p>{showTranscript&&<div className="secondary-transcript">{transcript.length?transcript.map((s,i)=><p key={i}><time>{s.time}</time>{s.text}</p>):<p>Nothing captured yet.</p>}</div>}</section>
+        <section className="panel control-card"><div className="section-heading"><h2>{mode==="personal"?"Conversation recap":"Meeting recap"}</h2><button className="quiet" disabled={!transcript.length||summaryBusy} onClick={()=>void recap()}>{summaryBusy?"Generating…":"Generate"}</button></div>{summary?<p className="recap-text">{summary}</p>:<p className="muted">Decisions, action items and open questions.</p>}</section>
+      </aside>
+    </div>
+    <footer className="copilot-footer">Audio and context are processed by Groq. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
+    {floatHost&&createPortal(answerCard(true),floatHost)}
+  </main>;
 }
