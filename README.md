@@ -11,6 +11,7 @@ A Vercel-deployable first version of a browser-based meeting copilot. It capture
 - Generate automatic private response suggestions.
 - Ask private questions against the transcript.
 - Generate a meeting recap with decisions, action items and open questions.
+- Use a prefilled professional profile based on your resume; edit it with current project notes so suggestions are tailored to your experience.
 - Keeps the Groq key on the server; it is never sent to the browser.
 
 ## Important audio-capture limitations
@@ -96,7 +97,11 @@ Test in this order:
 
 The browser may require HTTPS for media capture; Vercel deployments use HTTPS. `localhost` is also treated as a secure development origin.
 
-## Security notes\n\nThe app includes a password gate. Set `APP_PASSWORD` in Vercel and keep the project private to people you trust. The signed session cookie is HTTP-only, secure in production, and expires after 12 hours. This is a lightweight personal-use gate, not enterprise identity management or a substitute for rate limiting. If you expect public traffic, add proper authentication, per-user quotas, and rate limiting before sharing the URL.\n\n## API routes
+## Security notes\n\nThe app includes a password gate. Set `APP_PASSWORD` in Vercel and keep the project private to people you trust. The signed session cookie is HTTP-only, secure in production, and expires after 12 hours. This is a lightweight personal-use gate, not enterprise identity management or a substitute for rate limiting. If you expect public traffic, add proper authentication, per-user quotas, and rate limiting before sharing the URL.\n\n## Professional profile context
+
+The app includes a professional profile prefilled from the supplied resume. Open **My professional profile → Edit profile** to update it with current work, project status, priorities, and accomplishments. Save changes in the browser. The profile is stored locally in that browser and included in each assistant request; it is not uploaded to a database. Avoid adding confidential employer or customer information unless your organization permits sending it to Groq.
+
+## API routes
 
 - `POST /api/transcribe` — accepts multipart field `audio` and forwards it to Groq speech-to-text.
 - `POST /api/assistant` — accepts `mode: suggest | chat | summary`, transcript, and optional question/history.
