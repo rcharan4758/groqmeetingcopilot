@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 
 const compat = new FlatCompat({ baseDirectory: dirname(fileURLToPath(import.meta.url)) });
 const config = [
-  { ignores: [".next/**", "out/**", "build/**", "next-env.d.ts"] },
+  { ignores: [".next/**", "out/**", "build/**", "next-env.d.ts", "public/whisper-runtime/**", "public/ocr/**"] },
   ...compat.extends("next/core-web-vitals", "next/typescript")
 ];
 export default config;

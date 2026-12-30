@@ -1,3 +1,4 @@
+import {reserve,coolDown,waitAfter} from "@/lib/free-ai";
 import { isAuthorized } from "@/lib/auth";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -27,9 +28,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Audio segment is too large. Try a shorter segment." }, { status: 413 });
     }
 
+    const wait=reserve("Groq audio",8,90);
+    if(wait)return NextResponse.json({error:"Cloud speech quota is limited. Switch to Local Whisper or try again later."},{status:429,headers:{"Retry-After":String(wait)}});
     const payload = new FormData();
     payload.append("file", audio, audio.name || "meeting-audio.webm");
-    payload.append("model", process.env.GROQ_TRANSCRIPTION_MODEL || "whisper-large-v3-turbo");
+    payload.append("model", "whisper-large-v3-turbo");
     payload.append("response_format", "json");
     payload.append("temperature", "0");
 
@@ -42,6 +45,7 @@ export async function POST(request: NextRequest) {
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
+      if(response.status===429){const wait=waitAfter(response.headers.get("retry-after"));coolDown("Groq audio",wait);return NextResponse.json({error:"Groq speech quota reached. Switch to Local Whisper or retry after the cooldown."},{status:429,headers:{"Retry-After":String(wait)}});}
       return NextResponse.json(
         { error: data?.error?.message || data?.message || "Groq transcription failed." },
         { status: response.status }

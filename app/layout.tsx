@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Meeting Copilot",
-  description: "A private, Groq-powered AI meeting companion."
+  description: "A private meeting companion with local speech and free-tier AI answers."
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

@@ -1,3 +1,4 @@
+import {freeChat,FreeAIError} from "@/lib/free-ai";
 import { isAuthorized } from "@/lib/auth";
 import { NextRequest, NextResponse } from "next/server";
 
@@ -10,21 +11,16 @@ export async function POST(request: NextRequest) {
   if (!(await isAuthorized())) {
     return NextResponse.json({ error: "Please sign in to use this meeting copilot.", code: "AUTH_REQUIRED" }, { status: 401 });
   }
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ error: "GROQ_API_KEY is not configured on the server." }, { status: 500 });
-  }
-
   try {
     const body = await request.json();
     const mode = body.mode as "suggest" | "chat" | "summary";
-    const transcript = String(body.transcript || "").slice(-24000);
+    const transcript = String(body.transcript || "").slice(-14000);
     const question = String(body.question || "").slice(0, 4000);
-    const profileContext = String(body.profileContext || "").slice(0, 12000);
+    const profileContext = String(body.profileContext || "").slice(0, 5000);
     const history = Array.isArray(body.history)
-      ? (body.history as Message[]).slice(-8).map((m) => ({
+      ? (body.history as Message[]).slice(-3).map((m) => ({
           role: m.role === "assistant" ? "assistant" as const : "user" as const,
-          content: String(m.content || "").slice(0, 3000)
+          content: String(m.content || "").slice(0, 900)
         }))
       : [];
 
@@ -88,32 +84,13 @@ ${transcript || "(No meeting transcript available yet.)"}`;
       { role: "user", content: userPrompt }
     ];
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: process.env.GROQ_CHAT_MODEL || "llama-3.3-70b-versatile",
-        messages,
-        temperature: 0.35,
-        max_tokens: mode === "summary" ? 1200 : 650
-      }),
-      cache: "no-store"
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      return NextResponse.json(
-        { error: data?.error?.message || data?.message || "Groq assistant request failed." },
-        { status: response.status }
-      );
-    }
-
+    const {response}=await freeChat({messages,stream:false,tokens:mode === "summary" ? 1800 : 1000,signal:request.signal});
+    const data=await response.json();
     const answer = data?.choices?.[0]?.message?.content;
     return NextResponse.json({ answer: typeof answer === "string" ? answer : "I couldn't generate a response." });
   } catch (error) {
+    if(error instanceof FreeAIError)return NextResponse.json({error:error.message},{status:error.status,headers:{"Retry-After":String(error.retryAfter)}});
+    if(request.signal.aborted)return new Response(null,{status:499});
     console.error("Assistant route error:", error);
     return NextResponse.json({ error: "Unable to generate an AI response." }, { status: 500 });
   }

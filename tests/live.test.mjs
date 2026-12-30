@@ -55,3 +55,46 @@ test("audio segmentation ignores silence and emits a short voice turn after paus
   feed(35,.08);feed(35,0);assert.equal(events.length,1);assert.equal(events[0].final,true);assert.ok(events[0].samples.length>0);
   feed(260,.08);assert.ok(events.some(e=>!e.final));
 });
+
+const {likelyQuestion}=await loadTs("../lib/question-filter.ts");
+const {resampleMono}=await loadTs("../lib/audio.ts");
+test("local prefilter recognizes recruiter prompts and avoids ordinary filler",()=>{
+  assert.equal(likelyQuestion("Tell me about yourself"),true);
+  assert.equal(likelyQuestion("Could you explain the migration?"),true);
+  assert.equal(likelyQuestion("I was working on a migration last week"),false);
+  assert.equal(likelyQuestion("I was working on a migration last week",true),true);
+  assert.equal(likelyQuestion("[BLANK_AUDIO]"),false);
+});
+test("local speech input uses sixteen-kilohertz mono samples",()=>{
+  const data=resampleMono(new Float32Array(48000).fill(.25),48000);
+  assert.equal(data.length,16000);assert.equal(data[0],.25);
+});
+test("free provider routing falls back on quota error and never chooses a paid OpenRouter model",async()=>{
+  const {freeChat}=await loadTs("../lib/free-ai.ts");
+  const original=global.fetch;
+  const oldGroq=process.env.GROQ_API_KEY,oldModel=process.env.GROQ_CHAT_MODEL,oldOpen=process.env.OPENROUTER_API_KEY;
+  process.env.GROQ_API_KEY="fake";process.env.GROQ_CHAT_MODEL="llama-3.3-70b-versatile";process.env.OPENROUTER_API_KEY="fake";
+  const calls=[];
+  global.fetch=async(url,init)=>{
+    calls.push({url,body:JSON.parse(init.body)});
+    return calls.length===1?new Response("quota",{status:429,headers:{"Retry-After":"10"}}):new Response("ok");
+  };
+  try{
+    const answer=await freeChat({messages:[{role:"user",content:"Hello"}],stream:true,tokens:100,signal:new AbortController().signal});
+    assert.equal(answer.provider,"OpenRouter");
+    assert.equal(calls[0].body.model,"openai/gpt-oss-20b");
+    assert.equal(calls[1].body.model,"openrouter/free");
+    assert.equal(calls[1].body.provider.data_collection,"deny");
+    await freeChat({messages:[],stream:true,tokens:100,signal:new AbortController().signal});
+    assert.equal(calls.length,3);assert.match(calls[2].url,/openrouter/);
+  }finally{
+    global.fetch=original;
+    for(const [key,value] of Object.entries({GROQ_API_KEY:oldGroq,GROQ_CHAT_MODEL:oldModel,OPENROUTER_API_KEY:oldOpen})){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+  }
+});
+test("free quota ledger enforces rolling minute and day limits",async()=>{
+  const {reserve,waitAfter}=await loadTs("../lib/free-ai.ts");
+  assert.equal(reserve("test",2,3,100000),0);assert.equal(reserve("test",2,3,100001),0);
+  assert.equal(reserve("test",2,3,100002),60);assert.equal(reserve("test",2,3,160002),0);
+  assert.ok(reserve("test",2,3,220003)>60);assert.equal(waitAfter("6"),6);
+});

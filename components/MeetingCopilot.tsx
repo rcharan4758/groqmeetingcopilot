@@ -2,22 +2,40 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { encodeWav } from "@/lib/audio";
+import KnowledgeBank from "./KnowledgeBank";
+import CareerStudio from "./CareerStudio";
+import AssessmentStudio from "./AssessmentStudio";
+import type {Story} from "@/lib/career";
+import {lookup,references,readLearned,writeLearned,addLearned,cacheable,type Learned,type Match,type BankEntry} from "@/lib/knowledge";
+import { LocalWhisper } from "@/lib/local-whisper";
+import { likelyQuestion } from "@/lib/question-filter";
+import { encodeWav, resampleMono } from "@/lib/audio";
 import { Draft, readLiveStream } from "@/lib/live-stream";
 
-type Entry = Draft & { id: number; time: string };
+type Entry = Draft & { id: number; time: string; source?:string };
 type Segment = { text: string; time: string };
 type Capture = { context: AudioContext | null; streams: MediaStream[]; node: AudioWorkletNode | null };
 type PiPBrowser = Window & {documentPictureInPicture?: {requestWindow(options:{width:number;height:number}):Promise<Window>}};
 type Mode = "meeting" | "personal";
-type AnswerJob = { latest:string; context:string; manual:boolean };
+type AnswerJob = { latest:string; context:string; manual:boolean; forceAI?:boolean };
 const time = () => new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
 const blankCapture = ():Capture => ({context:null,streams:[],node:null});
 
-export default function MeetingCopilot({defaultProfile}:{defaultProfile:string}) {
+export default function MeetingCopilot({defaultProfile,personalBank,starterStories}:{defaultProfile:string;personalBank:BankEntry[];starterStories:Story[]}) {
+  const [careerOpen,setCareerOpen]=useState(false);
+  const [assessmentOpen,setAssessmentOpen]=useState(false);
   const [mode,setMode]=useState<Mode>("meeting");
   const [source,setSource]=useState<"tab"|"mic">("tab");
   const [includeMic,setIncludeMic]=useState(false);
+  const [engine,setEngine]=useState<"local"|"cloud">("local");
+  const [localState,setLocalState]=useState<"idle"|"loading"|"ready">("idle");
+  const [localNote,setLocalNote]=useState("");
+  const [provider,setProvider]=useState("");
+  const [bankEnabled,setBankEnabled]=useState(true);
+  const [learned,setLearned]=useState<Learned[]>([]);
+  const [bankHits,setBankHits]=useState(0);
+  const bankRef=useRef(true);
+  const learnedRef=useRef<Learned[]>([]);
   const [consent,setConsent]=useState(false);
   const [status,setStatus]=useState<"Ready"|"Connecting"|"Listening"|"Paused">("Ready");
   const [profile,setProfile]=useState(defaultProfile);
@@ -40,6 +58,11 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
   const [captureBusy,setCaptureBusy]=useState(false);
   const [copyNote,setCopyNote]=useState("");
 
+  const localRef=useRef<LocalWhisper|null>(null);
+  const speechBuffer=useRef("");
+  const speechContext=useRef("");
+  const lastAnswerAt=useRef(0);
+  const cloudNextAt=useRef(0);
   const modeRef=useRef<Mode>("meeting");
   const memories=useRef<Record<Mode,{transcript:Segment[];answers:Entry[];summary:string}>>({
     meeting:{transcript:[],answers:[],summary:""},personal:{transcript:[],answers:[],summary:""}
@@ -71,6 +94,8 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
     if(capture.node){capture.node.port.onmessage=null;capture.node.port.close();capture.node.disconnect();}
     for(const stream of capture.streams) for(const track of stream.getTracks()){track.onended=null;track.stop();}
     if(capture.context && capture.context.state!=="closed") void capture.context.close().catch(()=>{});
+    localRef.current?.close();localRef.current=null;setLocalState("idle");setLocalNote("");
+    speechBuffer.current="";speechContext.current="";
     backlog.current=0;
     transcribeQueue.current=Promise.resolve();
   },[]);
@@ -95,11 +120,24 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
     if(!response.ok) {
       const body=await response.json().catch(()=>({}));
       if(response.status===401 && body.code==="AUTH_REQUIRED") expire();
-      throw new Error(body.error || "Request failed. Try again.");
+      const error=new Error(body.error || "Request failed. Try again.") as Error & {status?:number};
+      error.status=response.status;throw error;
     }
+    const provider=response.headers.get("X-AI-Provider");
+    if(provider)setProvider(provider);
     return response;
   },[expire]);
+  const updateLearned=useCallback((items:Learned[])=>{
+    learnedRef.current=items;setLearned(items);
+    if(!writeLearned(items))setError("Browser storage is unavailable. Learned answers remain in this session only.");
+  },[]);
+  const addEntry=useCallback((result:Draft,source:string)=>{
+    const entry={...result,id:++nextId.current,time:time(),source};
+    answersRef.current=[entry,...answersRef.current].slice(0,100);
+    setAnswers(answersRef.current);
+  },[]);
   useEffect(()=>{
+    learnedRef.current=readLearned();setLearned(learnedRef.current);
     try{const stored=localStorage.getItem(profileKey);if(stored!==null){profileRef.current=stored;setProfile(stored);}}catch{}
     return ()=>{releaseCapture();abortRequests();floatRef.current?.close();floatRef.current=null;};
   },[releaseCapture,abortRequests]);
@@ -111,31 +149,57 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
     try{
       while(pending.current && generation===sessionId.current){
         const job=pending.current;pending.current=null;
+        const currentProfile=profileRef.current;
+        const interview=modeRef.current==="meeting";
+        if(interview&&bankRef.current&&!job.forceAI){
+          const match=lookup(job.latest,learnedRef.current,currentProfile,defaultProfile,personalBank);
+          if(match){
+            addEntry({question:match.question,answer:match.answer},match.source);
+            setBankHits(n=>n+1);setProvider("Local bank");setDraft(null);setGenerating(false);continue;
+          }
+        }
         const controller=new AbortController();requests.current.add(controller);
         setGenerating(true);setDraft(null);
         try{
+          // Space automatic calls to protect the free RPM quota. Manual requests remain user-triggered.
+          const wait=job.manual?0:Math.max(0,lastAnswerAt.current+8000-Date.now());
+          if(wait)await new Promise<void>((resolve,reject)=>{
+            const done=()=>{controller.signal.removeEventListener("abort",abort);resolve();};
+            const timer=setTimeout(done,wait);
+            const abort=()=>{clearTimeout(timer);reject(new DOMException("Aborted","AbortError"));};
+            controller.signal.addEventListener("abort",abort,{once:true});
+            if(controller.signal.aborted)abort();
+          });
+          if(controller.signal.aborted||generation!==sessionId.current)continue;
+          if(!job.manual&&!autoRef.current)continue;
+          lastAnswerAt.current=Date.now();
           const response=await api("/api/live",{
             method:"POST",headers:{"Content-Type":"application/json"},
-            body:JSON.stringify({...job,mode:modeRef.current,profileContext:profileRef.current,history:answersRef.current.slice(-6)})
+            body:JSON.stringify({...job,mode:modeRef.current,profileContext:currentProfile,history:answersRef.current.slice(0,3),referenceAnswers:interview&&bankRef.current?references(job.latest,currentProfile,defaultProfile,personalBank):[]})
           },controller);
           if(!response.body) throw new Error("No answer stream received.");
           const result=await readLiveStream(response.body,(partial)=>{
             if(generation===sessionId.current)setDraft(partial);
           });
           if(result && generation===sessionId.current){
-            const entry={...result,id:++nextId.current,time:time()};
-            answersRef.current=[entry,...answersRef.current].slice(0,100);
-            setAnswers(answersRef.current);
+            addEntry(result,response.headers.get("X-AI-Provider")||"AI");
+            // Save only interview-style independent questions. Follow-ups/status require fresh context.
+            if(interview&&bankRef.current&&cacheable(job.latest)&&cacheable(result.question)){
+              updateLearned(addLearned(learnedRef.current,job.latest,result.answer,currentProfile));
+            }
           }
         }catch(e){
-          if(!controller.signal.aborted && generation===sessionId.current)setError(e instanceof Error?e.message:"Answer failed.");
+          if(!controller.signal.aborted && generation===sessionId.current){
+            setError(e instanceof Error?e.message:"Answer failed.");
+            if((e as {status?:number})?.status===429){autoRef.current=false;setAuto(false);pending.current=null;}
+          }
         }finally{
           requests.current.delete(controller);
           if(generation===sessionId.current){setDraft(null);setGenerating(false);}
         }
       }
     }finally{if(generation===sessionId.current)running.current=false;}
-  },[api]);
+  },[api,defaultProfile,personalBank,addEntry,updateLearned]);
   const enqueue=useCallback((job:AnswerJob)=>{
     if(signedOut.current) return;
     const old=pending.current;
@@ -145,32 +209,76 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
     void drainAnswers();
   },[drainAnswers]);
 
-  const submitAudio=useCallback((samples:Float32Array,rate:number,id:number)=>{
+  const prepareLocal=async()=>{
+    if(localRef.current||localState==="loading"||signedOut.current)return;
+    setLocalState("loading");setLocalNote("Loading the English speech model. First download can take a few minutes.");setError("");
+    let worker:LocalWhisper|null=null;
+    try{
+      worker=new LocalWhisper(message=>{if(localRef.current===worker)setLocalNote(message);});
+      localRef.current=worker;
+      await worker.prepare();
+      if(localRef.current!==worker)return;
+      setLocalState("ready");setLocalNote("Local speech model ready. Audio stays on this Mac.");
+    }catch(e){
+      if(localRef.current!==worker)return;
+      worker?.close();localRef.current=null;setLocalState("idle");
+      setLocalNote("");setError("Local model could not load. Try again in Chrome or choose Groq audio. "+(e instanceof Error?e.message:""));
+    }
+  };
+  const submitAudio=useCallback((samples:Float32Array,rate:number,id:number,final:boolean,chosen:"local"|"cloud")=>{
     if(!active.current || id!==captureId.current || signedOut.current)return;
-    if(backlog.current>=8){setError("Transcription is falling behind. Some audio was skipped; try pausing and resuming.");return;}
+    if(backlog.current>=8){setError("Speech processing is falling behind. Some audio was skipped; pause and resume if needed.");return;}
     backlog.current++;
     transcribeQueue.current=transcribeQueue.current.then(async()=>{
       if(!active.current || id!==captureId.current) return;
       const controller=new AbortController();requests.current.add(controller);
       try{
-        const form=new FormData();form.append("audio",encodeWav(samples,rate),"speech.wav");
-        const response=await api("/api/transcribe",{method:"POST",body:form},controller);
-        const data=await response.json();
+        let text="";
+        if(samples.length===0){ /* End-of-turn marker after a split. */ }else if(chosen==="local"){
+          if(!localRef.current)throw new Error("Prepare the local speech model again.");
+          text=await localRef.current.transcribe(resampleMono(samples,rate));
+        }else{
+          // Limit cloud audio to one request per 8s; default local mode never sends audio.
+          const wait=Math.max(0,cloudNextAt.current-Date.now());
+          if(wait)await new Promise<void>((resolve,reject)=>{
+            const done=()=>{controller.signal.removeEventListener("abort",abort);resolve();};
+            const timer=setTimeout(done,wait);
+            const abort=()=>{clearTimeout(timer);reject(new DOMException("Aborted","AbortError"));};
+            controller.signal.addEventListener("abort",abort,{once:true});
+            if(controller.signal.aborted)abort();
+          });
+          if(controller.signal.aborted||id!==captureId.current)return;
+          cloudNextAt.current=Date.now()+8000;
+          const form=new FormData();form.append("audio",encodeWav(samples,rate),"speech.wav");
+          const response=await api("/api/transcribe",{method:"POST",body:form},controller);
+          text=String((await response.json()).text||"");
+        }
         if(id!==captureId.current || !active.current)return;
-        const text=String(data.text || "").trim();
-        if(!text)return;
-        const earlier=transcriptRef.current.map(s=>s.text).join("\n").slice(-14000);
-        transcriptRef.current=[...transcriptRef.current,{text,time:time()}].slice(-500);
-        setTranscript(transcriptRef.current);
-        if(autoRef.current) enqueue({latest:text,context:earlier,manual:false});
+        text=text.trim();
+        if(text&&!/^\[.*\]$/.test(text)){
+          if(!speechBuffer.current)speechContext.current=transcriptRef.current.map(s=>s.text).join("\n").slice(-5000);
+          transcriptRef.current=[...transcriptRef.current,{text,time:time()}].slice(-500);
+          setTranscript(transcriptRef.current);
+          speechBuffer.current=(speechBuffer.current+" "+text).trim().slice(-3000);
+        }
+        // A final segment is emitted at the end of a spoken turn. Combine split chunks.
+        if(final||speechBuffer.current.length>=1500){
+          const latest=speechBuffer.current;speechBuffer.current="";
+          if(autoRef.current&&likelyQuestion(latest,modeRef.current==="personal")){
+            enqueue({latest,context:speechContext.current,manual:false});
+          }
+        }
       }catch(e){
-        if(!controller.signal.aborted && id===captureId.current)setError(e instanceof Error?e.message:"Speech recognition failed.");
+        if(!controller.signal.aborted && id===captureId.current){
+          pause();
+          setError((e instanceof Error?e.message:"Speech recognition failed.")+" Listening paused; prepare local speech or choose an available engine.");
+        }
       }finally{requests.current.delete(controller);if(id===captureId.current)backlog.current=Math.max(0,backlog.current-1);}
     });
-  },[api,enqueue]);
+  },[api,enqueue,pause]);
 
   const start=async()=>{
-    if(!consent || connecting.current || active.current || signedOut.current)return;
+    if(!consent || connecting.current || active.current || signedOut.current || (engine==="local"&&localState!=="ready"))return;
     setError("");setStatus("Connecting");setCaptureBusy(true);
     connecting.current=true;
     const id=++captureId.current;
@@ -205,7 +313,7 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
       }
       mixer.connect(node);
       const silent=context.createGain();silent.gain.value=0;node.connect(silent).connect(context.destination);
-      node.port.onmessage=(event:MessageEvent<{samples:Float32Array;rate:number}>)=>submitAudio(event.data.samples,event.data.rate,id);
+      node.port.onmessage=(event:MessageEvent<{samples:Float32Array;rate:number;final:boolean}>)=>submitAudio(event.data.samples,event.data.rate,id,event.data.final,engine);
       node.onprocessorerror=()=>{if(id===captureId.current){pause();setError("Audio processing stopped. Start listening again.");}};
       active.current=true;setStatus("Listening");
     }catch(e){
@@ -284,6 +392,8 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
     finally{requests.current.delete(controller);if(generation===sessionId.current)setSummaryBusy(false);}
   };
   const current=draft||answers[0];
+  const currentSource=draft?"AI streaming":answers[0]?.source;
+  const useBankAnswer=(match:Match)=>{if(generating)return;addEntry({question:match.question,answer:match.answer},match.source);setProvider("Local bank");};
   const copy=async(doc?:Window)=>{
     if(!current?.answer)return;
     try{await (doc||window).navigator.clipboard.writeText(current.answer);setCopyNote("Copied");}
@@ -292,30 +402,35 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
   const answerCard=(floating=false)=>(
     <div className={floating?"float-card":"live-card"}>
       <div className="live-head"><div><div className="live-label">LIVE ANSWER</div><h2>{generating?"Thinking…":mode==="personal"?"AI response":"Your suggested response"}</h2></div><span className={status==="Listening"?"live-indicator active":"live-indicator"}><i/>{status}</span></div>
-      {current?<><div className="detected"><span>{mode==="personal"?"You asked":"Question"}</span><strong>{current.question}</strong></div><div className="response-text" style={{fontSize:font}} aria-live="polite">{current.answer || "Preparing a response…"}{draft&&<span className="stream-caret">▍</span>}</div></>:<div className="answer-empty"><span className="answer-symbol" aria-hidden="true">✳</span><h3>{mode==="personal"?"How can I help?":"Ready for the next question"}</h3><p>{mode==="personal"?"Type below or start your microphone to talk to your AI assistant.":"Speak or share meeting audio. A suggested first-person response will appear here automatically."}</p></div>}
-      <div className="answer-tools"><button className="quiet" disabled={!current?.answer} onClick={()=>void copy(floating?floatRef.current||undefined:undefined)}>Copy answer</button><button className="quiet" disabled={!transcript.length||generating} onClick={answerLatest}>Answer latest</button><button className="quiet" aria-label="Smaller answer text" onClick={()=>setFont(v=>Math.max(13,v-1))}>A−</button><button className="quiet" aria-label="Larger answer text" onClick={()=>setFont(v=>Math.min(28,v+1))}>A+</button></div>
+      {current?<><div className="detected"><span>{mode==="personal"?"You asked":"Question"}{currentSource?" · "+(currentSource==="Learned"?"Learned draft — verify":currentSource):""}</span><strong>{current.question}</strong></div><div className="response-text" style={{fontSize:font}} aria-live="polite">{current.answer || "Preparing a response…"}{draft&&<span className="stream-caret">▍</span>}</div></>:<div className="answer-empty"><span className="answer-symbol" aria-hidden="true">✳</span><h3>{mode==="personal"?"How can I help?":"Ready for the next question"}</h3><p>{mode==="personal"?"Type below or start your microphone to talk to your AI assistant.":"Speak or share meeting audio. A suggested first-person response will appear here automatically."}</p></div>}
+      <div className="answer-tools">{currentSource&&["Preloaded","Learned","Reviewed"].includes(currentSource)&&<button className="quiet" disabled={generating} onClick={()=>enqueue({latest:current.question,context:transcriptRef.current.map(s=>s.text).join("\n"),manual:true,forceAI:true})}>Ask AI instead</button>}<button className="quiet" disabled={!current?.answer} onClick={()=>void copy(floating?floatRef.current||undefined:undefined)}>Copy answer</button><button className="quiet" disabled={!transcript.length||generating} onClick={answerLatest}>Answer latest</button><button className="quiet" aria-label="Smaller answer text" onClick={()=>setFont(v=>Math.max(13,v-1))}>A−</button><button className="quiet" aria-label="Larger answer text" onClick={()=>setFont(v=>Math.min(28,v+1))}>A+</button></div>
       {copyNote&&<p className="status-message" role="status">{copyNote}</p>}
       {floating&&<><div className="float-controls"><button className="quiet" onClick={()=>{autoRef.current=!auto;setAuto(!auto);if(auto && pending.current && !pending.current.manual)pending.current=null;}}>{auto?"Auto answers on":"Auto answers off"}</button><button className="quiet" disabled={status!=="Listening"&&status!=="Connecting"} onClick={pause}>Pause capture</button><button className="quiet" onClick={closeFloat}>Close</button></div><p className="muted small">{status==="Paused"?"Resume from the main tab.":status==="Ready"?"Start listening from the main tab.":mode==="personal"?"Speak naturally or ask in the main tab.":"Review suggestions before responding."}</p>{error&&<div className="error-box" role="alert">{error}</div>}{answers.length>1&&<details className="float-history"><summary>Previous answers</summary>{answers.slice(1,6).map(a=><div key={a.id}><strong>{a.question}</strong><p>{a.answer}</p></div>)}</details>}</>}
     </div>
   );
+  if(assessmentOpen)return <AssessmentStudio onBack={()=>setAssessmentOpen(false)} onSignOut={signOut} onExpire={expire} signingOut={signingOut} error={error}/>;
+  if(careerOpen)return <CareerStudio profile={profile} defaultProfile={defaultProfile} personalBank={personalBank} starterStories={starterStories} onBack={()=>setCareerOpen(false)} onSignOut={signOut} onExpire={expire} signingOut={signingOut} error={error}/>;
   return <main className="copilot-shell">
-    <header className="copilot-top"><div className="brand"><span className="brand-mark">✳</span> Meeting Copilot</div><div className="top-actions"><span className="powered">Groq</span><button className="quiet" onClick={signOut} disabled={signingOut}>{signingOut?"Signing out…":"Sign out"}</button></div></header>
+    <header className="copilot-top"><div className="brand"><span className="brand-mark">✳</span> Meeting Copilot</div><div className="top-actions"><span className="powered">{provider||"Free-tier AI"}</span><button className="quiet" onClick={signOut} disabled={signingOut}>{signingOut?"Signing out…":"Sign out"}</button></div></header>
     <section className="copilot-title"><div><h1>{mode==="personal"?"Your personal AI":"Think clearly. Respond naturally."}</h1><p>{mode==="personal"?"Talk to your AI or type a question.":"Live, personal answer suggestions based on your experience."}</p></div><button className="primary-button float-launch" onClick={()=>void openFloat()}>{floatHost?"Focus floating copilot":"Open floating copilot ↗"}</button></section>
-    <div className="mode-switch" role="group" aria-label="Assistant mode"><button className={mode==="meeting"?"selected":""} aria-pressed={mode==="meeting"} onClick={()=>switchMode("meeting")}>Meeting copilot</button><button className={mode==="personal"?"selected":""} aria-pressed={mode==="personal"} onClick={()=>switchMode("personal")}>Personal AI</button></div>
+    <div className="mode-switch" role="group" aria-label="Assistant mode"><button className={mode==="meeting"?"selected":""} aria-pressed={mode==="meeting"} onClick={()=>switchMode("meeting")}>Meeting copilot</button><button className={mode==="personal"?"selected":""} aria-pressed={mode==="personal"} onClick={()=>switchMode("personal")}>Personal AI</button><button onClick={()=>{pause();closeFloat();setError("");setCareerOpen(true);}}>Career studio</button><button onClick={()=>{pause();closeFloat();setError("");setAssessmentOpen(true);}}>Assessment studio</button></div>
     {floatNote&&<p className="status-message" role="status">{floatNote}</p>}
     {error&&<div className="error-box global-error" role="alert">{error}<button className="quiet" onClick={()=>setError("")}>Dismiss</button></div>}
     <div className="copilot-grid">
       <section className="answer-column">
         {answerCard()}
         <form className="panel quick-question" onSubmit={manualAnswer}><label htmlFor="manual-question">{mode==="personal"?"Chat with your AI":"Ask or test a question"}</label><div className="question-row"><input id="manual-question" value={question} onChange={e=>setQuestion(e.target.value)} placeholder={mode==="personal"?"Ask me anything…":"Tell me about yourself…"} /><button className="primary-button" disabled={!question.trim()||generating}>Answer</button></div></form>
-        <div className="panel history-card"><div className="section-heading"><h2>Answer history</h2><span>{answers.length} answers</span></div>{!answers.length?<p className="muted">Completed responses will appear here.</p>:answers.map(a=><article className="history-entry" key={a.id}><div><time>{a.time}</time><strong>{a.question}</strong></div><p>{a.answer}</p></article>)}</div>
+        <div className="panel history-card"><div className="section-heading"><h2>Answer history</h2><span>{answers.length} answers</span></div>{!answers.length?<p className="muted">Completed responses will appear here.</p>:answers.map(a=><article className="history-entry" key={a.id}><div><time>{a.time}{a.source?" · "+a.source:""}</time><strong>{a.question}</strong></div><p>{a.answer}</p></article>)}</div>
       </section>
       <aside className="side-column">
+        {mode==="meeting"&&<KnowledgeBank items={learned} profile={profile} defaultProfile={defaultProfile} personalBank={personalBank} onUpdate={updateLearned} onUse={useBankAnswer} enabled={bankEnabled} onToggle={b=>{bankRef.current=b;setBankEnabled(b);}} hits={bankHits}/>}
         <section className="panel control-card"><div className="section-heading"><h2>Audio session</h2><span className={status==="Listening"?"live-indicator active":"live-indicator"}><i/>{status}</span></div>
+          <label className="field-label" htmlFor="speech-engine">Speech recognition</label><select id="speech-engine" value={engine} onChange={e=>{releaseCapture();setEngine(e.target.value as "local"|"cloud");setConsent(false);}} disabled={status==="Listening"||captureBusy||localState==="loading"}><option value="local">Local Whisper — no speech API calls</option><option value="cloud">Groq audio — limited free tier</option></select>
+          {engine==="local"&&<><button type="button" className="secondary-button wide" disabled={localState!=="idle"||captureBusy||status==="Listening"} onClick={()=>void prepareLocal()}>{localState==="loading"?"Preparing local AI…":localState==="ready"?"Local AI ready":"Prepare local AI"}</button><p className="muted" role="status">{localNote||"One-time model download, then speech runs in the browser. Cloud answers use text only."}</p>{localState==="loading"&&<button type="button" className="quiet" onClick={releaseCapture}>Cancel model setup</button>}</>}
           <label className="field-label" htmlFor="source">Listen to</label><select id="source" value={source} onChange={e=>setSource(e.target.value as "tab"|"mic")} disabled={status==="Listening"||captureBusy}>{mode==="meeting"&&<option value="tab">Shared meeting tab / system audio</option>}<option value="mic">Microphone only</option></select>
           {source==="tab"&&<label className="check-line"><input type="checkbox" checked={includeMic} onChange={e=>setIncludeMic(e.target.checked)} disabled={status==="Listening"||captureBusy}/> Include my microphone</label>}
-          <label className="check-line"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)} disabled={status==="Listening"||captureBusy}/> {mode==="personal"?"I agree to send my microphone audio to Groq.":"I have permission to capture and process this conversation."}</label>
-          {status==="Listening"||status==="Connecting"?<button className="secondary-button wide" onClick={pause}>Pause listening</button>:<button className="primary-button wide" disabled={!consent||captureBusy||signingOut} onClick={()=>void start()}>{status==="Paused"?"Resume listening":"Start listening"}</button>}
+          <label className="check-line"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)} disabled={status==="Listening"||captureBusy}/> {mode==="personal"?(engine==="local"?"I agree to local speech processing and cloud text answers.":"I agree to send my microphone audio and text to Groq."):(engine==="local"?"I have permission to capture this conversation and send relevant text to AI.":"I have permission to send this conversation to Groq for processing.")}</label>
+          {status==="Listening"||status==="Connecting"?<button className="secondary-button wide" onClick={pause}>Pause listening</button>:<button className="primary-button wide" disabled={!consent||captureBusy||signingOut||(engine==="local"&&localState!=="ready")} onClick={()=>void start()}>{status==="Paused"?"Resume listening":"Start listening"}</button>}
           <label className="check-line auto-switch"><input type="checkbox" checked={auto} onChange={e=>{autoRef.current=e.target.checked;setAuto(e.target.checked);if(!e.target.checked && pending.current && !pending.current.manual)pending.current=null;}}/> Generate answers automatically</label>
           <p className="muted">{mode==="personal"?"Speak through your microphone. Replies appear in text.":"Choose the Chime, Meet, Zoom or Teams tab and enable sharing audio. Headphones are recommended if mixing your mic."}</p><button className="quiet" onClick={clearMeeting}>{mode==="personal"?"Clear chat":"Clear meeting"}</button>
         </section>
@@ -324,7 +439,7 @@ export default function MeetingCopilot({defaultProfile}:{defaultProfile:string})
         <section className="panel control-card"><div className="section-heading"><h2>{mode==="personal"?"Conversation recap":"Meeting recap"}</h2><button className="quiet" disabled={!transcript.length||summaryBusy} onClick={()=>void recap()}>{summaryBusy?"Generating…":"Generate"}</button></div>{summary?<p className="recap-text">{summary}</p>:<p className="muted">Decisions, action items and open questions.</p>}</section>
       </aside>
     </div>
-    <footer className="copilot-footer">Audio and context are processed by Groq. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
+    <footer className="copilot-footer">v1.5.0 · Local mode keeps audio on this device; answer text and profile context go to Groq or the configured OpenRouter fallback. Cloud audio is optional. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
     {floatHost&&createPortal(answerCard(true),floatHost)}
   </main>;
 }

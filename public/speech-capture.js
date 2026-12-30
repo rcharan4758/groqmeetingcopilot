@@ -21,6 +21,7 @@ class SpeechCapture extends AudioWorkletProcessor {
       for (const part of this.parts) { merged.set(part,offset); offset += part.length; }
       this.port.postMessage({samples:merged, rate:sampleRate, final}, [merged.buffer]);
     }
+    else if(final) this.port.postMessage({samples:new Float32Array(0),rate:sampleRate,final:true});
     this.parts = []; this.voiced = 0;
   }
   processFrame(frame) {

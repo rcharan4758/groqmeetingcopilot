@@ -1,0 +1,4 @@
+Quantized ONNX weights and associated files from Xenova/whisper-tiny.en:
+https://huggingface.co/Xenova/whisper-tiny.en/tree/79fb389fc764e7c395bd330e9531d9d32ada7049
+Model card license: Apache-2.0. Converted from openai/whisper-tiny.en (OpenAI Whisper, MIT).
+Files are unmodified from the pinned revision. Only the required quantized files are included.
