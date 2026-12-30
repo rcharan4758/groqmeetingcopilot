@@ -1,4 +1,4 @@
-# Meeting Copilot v1.5.2 — Local speech + free-tier AI
+# Meeting Copilot v1.6.1 — Local speech + free-tier AI
 
 The app listens to a microphone or an explicitly shared meeting tab, transcribes speech locally in your browser by default, detects questions or conversational prompts, and streams suggested first-person responses grounded in your resume. The transcript is secondary and collapsed by default. The AI never speaks into the meeting.
 
@@ -130,10 +130,17 @@ Assessment floating windows now have their own light color scheme. The manual ca
 
 ### Visual practice review (1.6.0)
 
-Assessment studio → **Visual practice** lets you upload a saved PNG, JPEG or WebP practice image after attempting the question. Enter the question and your attempt, choose a provider, inspect the preview, and explicitly confirm review. The explanation identifies visual labels, values, calculations and uncertainty. This is a separate study tool, not an automatic shared-screen solver; no live screen frames are sent to the vision provider. The existing authorized floating reference puts any manually requested text explanation above the collapsible OCR query. Java is used only for coding questions.
+Assessment studio → **Authorized reference** → **Visual practice** lets you upload a saved PNG, JPEG or WebP practice image after attempting the question. Enter the question and your attempt, choose a provider, inspect the preview, and explicitly confirm review. The explanation identifies visual labels, values, calculations and uncertainty. This is a separate study tool, not an automatic shared-screen solver; no live screen frames are sent to the vision provider. The existing authorized floating reference puts any manually requested text explanation above the collapsible OCR query. Java is used only for coding questions.
 
 **Vercel:** add `OPENROUTER_API_KEY` (if not already configured) for the optional free cloud vision path. It exclusively uses `openrouter/free` and shares the existing app's OpenRouter request budget; no paid model fallback. A free image-capable endpoint might not be available, and free quotas can change. Explicitly approved image and question/attempt text leave the browser; crop sensitive material first.
 
 **Mac local development:** install Ollama, run `ollama pull gemma3:4b`, and keep Ollama running locally. In the extracted project, set `ENABLE_LOCAL_VISION=true` in `.env.local` along with your existing password and any optional keys. Run `npm install` then `npm run dev`, open the local app and select Local Ollama. The local option only runs with the Next.js development server; a Vercel deployment cannot reach your laptop's Ollama. The 4B model is about 3.4 GB on disk and may be slow or memory-constrained on an 8 GB M2; close other memory-heavy apps. No automatic cloud fallback.
 
 The browser resizes the selected image to a maximum 1800px side and limits the encoded image to 2 MiB. Review charts against the original image: vision models can confuse axes, units or bar heights. A manually saved review is keyed to the exact normalized image, question and attempt; only the hash and explanation are stored locally, not the image itself. Repeating the same review can reuse the saved result without provider calls. Clear saved reviews from the Visual practice screen.
+
+### v1.6.1 — Consolidated reference and guided study
+
+- The separate Visual practice tab has been removed. Open **Authorized reference** in Assessment Studio and scroll to Visual practice below the text reference controls. End the reference session first if permission is enabled; saved-image review is available separately from an active sharing session. Upload your own saved practice image and attempt; no shared frame is sent to the vision endpoint.
+- Existing manual OCR and reviewed text requests remain in the visible floating reference. The sticky header keeps Read shared frame and Stop sharing accessible above the answer. There is no automatic external screen monitoring or solving.
+- Guided study can now start auto advance directly with one button. Select Chart practice for 24 original generated chart questions, including comparisons and totals. The deck and floating study panel use local data, make no AI calls and never read external screens.
+- The app footer now reads the version straight from package.json. Existing profile, auth, text/visual review caches and AI configuration remain unchanged.

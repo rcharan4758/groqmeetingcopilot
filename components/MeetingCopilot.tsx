@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import packageInfo from "../package.json";
 import KnowledgeBank from "./KnowledgeBank";
 import CareerStudio from "./CareerStudio";
 import AssessmentStudio from "./AssessmentStudio";
@@ -18,6 +19,7 @@ type Capture = { context: AudioContext | null; streams: MediaStream[]; node: Aud
 type PiPBrowser = Window & {documentPictureInPicture?: {requestWindow(options:{width:number;height:number}):Promise<Window>}};
 type Mode = "meeting" | "personal";
 type AnswerJob = { latest:string; context:string; manual:boolean; forceAI?:boolean };
+const appVersion=packageInfo.version;
 const time = () => new Date().toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
 const blankCapture = ():Capture => ({context:null,streams:[],node:null});
 
@@ -439,7 +441,7 @@ export default function MeetingCopilot({defaultProfile,personalBank,starterStori
         <section className="panel control-card"><div className="section-heading"><h2>{mode==="personal"?"Conversation recap":"Meeting recap"}</h2><button className="quiet" disabled={!transcript.length||summaryBusy} onClick={()=>void recap()}>{summaryBusy?"Generating…":"Generate"}</button></div>{summary?<p className="recap-text">{summary}</p>:<p className="muted">Decisions, action items and open questions.</p>}</section>
       </aside>
     </div>
-    <footer className="copilot-footer">v1.5.2 · Local mode keeps audio on this device; answer text and profile context go to Groq or the configured OpenRouter fallback. Cloud audio is optional. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
+    <footer className="copilot-footer">v{appVersion} · Local mode keeps audio on this device; answer text and profile context go to Groq or the configured OpenRouter fallback. Cloud audio is optional. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
     {floatHost&&createPortal(answerCard(true),floatHost)}
   </main>;
 }

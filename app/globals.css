@@ -286,3 +286,13 @@ button:disabled{opacity:.55;cursor:not-allowed;transform:none}
 .practice-vision-preview{display:block;max-width:100%;max-height:460px;object-fit:contain;margin:10px 0;border:1px solid #bacbc1;border-radius:9px;background:#fff}
 .assessment-float-body .assessment-ai{background:#e4f2e9;color:#14281d}
 .assessment-float-body .assessment-results details{color:#152720;background:#fff}
+.reference-workspace{display:grid;gap:24px;min-width:0}
+.reference-visual-section{display:grid;gap:10px;min-width:0}
+.reference-float-toolbar{position:sticky;top:0;z-index:2;background:#f4f7f5;color:#152720;padding:8px 0 12px;border-bottom:1px solid #c1d2c8}
+.reference-float-toolbar h2{margin:0 0 8px}
+.study-chart{margin:16px 0;padding:12px;border:1px solid #c0d1c7;border-radius:10px;background:#fff;color:#152720}
+.study-chart figcaption{font-weight:700;margin-bottom:12px;font-size:.9rem}
+.study-bar-row{display:grid;grid-template-columns:56px minmax(0,1fr) 40px;gap:8px;align-items:center;margin:8px 0;font-size:.85rem}
+.study-bar-row strong{text-align:right}
+.study-bar-track{height:19px;background:#e7eee9;border-radius:3px;overflow:hidden}
+.study-bar{height:100%;background:#24785b;border-radius:3px}

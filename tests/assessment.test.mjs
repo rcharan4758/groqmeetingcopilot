@@ -67,3 +67,24 @@ test("vision route requires authorization and explicit practice review, and uses
   const result=await route.POST(request(body));assert.equal(result.status,200);assert.equal((await result.json()).answer,"Check the chart legend first.");assert.equal(calls,1);
  }finally{delete globalThis.__visionAuthorized;globalThis.fetch=previousFetch;if(previousKey===undefined)delete process.env.OPENROUTER_API_KEY;else process.env.OPENROUTER_API_KEY=previousKey;}
 });
+test("original chart study deck uses valid chart values and locally computed answers",()=>{
+ const cards=studyCards("Chart practice",0,24);
+ assert.equal(cards.length,24);
+ assert.equal(new Set(cards.map(c=>c.id)).size,24);
+ for(const [i,card] of cards.entries()){
+  assert.equal(card.kind,"Chart");
+  assert.equal(card.chart.length,4);
+  const nums=card.chart.map(r=>r.value);
+  if(i%3===0)assert.equal(card.answer,card.chart.find(r=>r.value===Math.max(...nums)).label);
+  else if(i%3===1)assert.equal(card.answer,String(Math.max(...nums)-Math.min(...nums)));
+  else assert.equal(card.answer,String(nums.reduce((a,b)=>a+b,0)));
+ }
+});
+test("footer follows package version, visual review remains in reference workspace",()=>{
+ const component=file=>fs.readFileSync(new URL(file,import.meta.url),"utf8");
+ assert.match(component("../components/MeetingCopilot.tsx"),/v\{appVersion\}/);
+ assert.match(component("../components/MeetingCopilot.tsx"),/import packageInfo.*package\.json/);
+ assert.match(component("../components/MeetingCopilot.tsx"),/appVersion=packageInfo\.version/);
+ assert.doesNotMatch(component("../components/AssessmentStudio.tsx"),/\["vision","Visual practice"\]/);
+ assert.match(component("../components/AssessmentReference.tsx"),/permission\?<div className="panel career-panel">[\s\S]+:<PracticeVision onExpire=\{onExpire\}/);
+});
