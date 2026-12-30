@@ -439,7 +439,7 @@ export default function MeetingCopilot({defaultProfile,personalBank,starterStori
         <section className="panel control-card"><div className="section-heading"><h2>{mode==="personal"?"Conversation recap":"Meeting recap"}</h2><button className="quiet" disabled={!transcript.length||summaryBusy} onClick={()=>void recap()}>{summaryBusy?"Generating…":"Generate"}</button></div>{summary?<p className="recap-text">{summary}</p>:<p className="muted">Decisions, action items and open questions.</p>}</section>
       </aside>
     </div>
-    <footer className="copilot-footer">v1.5.1 · Local mode keeps audio on this device; answer text and profile context go to Groq or the configured OpenRouter fallback. Cloud audio is optional. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
+    <footer className="copilot-footer">v1.5.2 · Local mode keeps audio on this device; answer text and profile context go to Groq or the configured OpenRouter fallback. Cloud audio is optional. Keep your meeting tab open; follow meeting consent and company AI-use rules. Verify suggestions before using them.</footer>
     {floatHost&&createPortal(answerCard(true),floatHost)}
   </main>;
 }

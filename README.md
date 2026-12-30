@@ -1,4 +1,4 @@
-# Meeting Copilot v1.5.1 — Local speech + free-tier AI
+# Meeting Copilot v1.5.2 — Local speech + free-tier AI
 
 The app listens to a microphone or an explicitly shared meeting tab, transcribes speech locally in your browser by default, detects questions or conversational prompts, and streams suggested first-person responses grounded in your resume. The transcript is secondary and collapsed by default. The AI never speaks into the meeting.
 
@@ -124,3 +124,6 @@ The assessment studio is separate from existing meeting and career features. The
 - **Guided study** is a separate learning deck using only built-in MCQs, technical concepts and original coding exercises. Answers and explanations are immediately visible, and an optional timer advances the deck. The study deck can open a visible Chrome Document Picture-in-Picture window and read the current answer aloud with a local English system voice, if available. It makes zero AI API calls and does not change timed-assessment scoring.
 - **Authorized reference** now includes manual capture, editable recognized text, local lookup, and explicit cloud explanation controls in the floating reference window as well as the main workspace. Capture remains user-triggered and reviewed; no external automatic answer feed. A new capture or text edit invalidates prior results and aborts outstanding cloud requests so stale answers cannot replace the new query.
 - Use external reference tools only on practice material or when the assessment provider expressly permits screen sharing and external AI. These normal visible windows do not circumvent proctoring or screen recording.
+
+## v1.5.2 — Readable floating reference and manual OCR region
+Assessment floating windows now have their own light color scheme. The manual capture area selector lets you exclude irrelevant regions, e.g. a left-side question pane instead of a neighboring editor. It only applies to a user-triggered shared-frame scan; local file uploads still read the full image. Review recognized text before searching or requesting an AI explanation. Select Java (default), Python, JavaScript, SQL, or conceptual explanations. AI examples appear as readable, formatted code blocks. Cached drafts are language-specific; weak related reference hits are no longer displayed. The existing explicit permission and manual review requirements remain. No automatic external assessment solver or proctoring bypass.

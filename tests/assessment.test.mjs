@@ -18,3 +18,14 @@ test("guided study reveals original MCQ, technical and coding explanations with 
  assert.ok(cards.filter(c=>c.kind==="MCQ").every(c=>c.options.includes(c.answer)));
  assert.ok(studyCards("Coding exercises",123,20).every(c=>c.kind==="Coding exercise"));
 });
+const {cropBounds,splitExplanation}=await import(url("../lib/reference-format.ts"));
+test("manual crop isolates a selected question pane at actual source resolution",()=>{
+ assert.deepEqual(cropBounds(2048,1129,"Left 40%"),{x:0,y:0,width:819,height:1129});
+ assert.deepEqual(cropBounds(2048,1129,"Full frame"),{x:0,y:0,width:2048,height:1129});
+ assert.deepEqual(cropBounds(2048,1129,"Right 60%"),{x:819,y:0,width:1229,height:1129});
+});
+test("formatted explanation preserves code and prose",()=>{
+ const raw="Approach\n```java\nclass Main {}\n```\nComplexity";
+ const parts=splitExplanation(raw);
+ assert.equal(parts.length,3);assert.equal(parts[1].kind,"code");assert.equal(parts[1].language,"java");assert.equal(parts[1].text,"class Main {}");assert.match(parts[2].text,/Complexity/);
+});
