@@ -29,3 +29,41 @@ test("formatted explanation preserves code and prose",()=>{
  const parts=splitExplanation(raw);
  assert.equal(parts.length,3);assert.equal(parts[1].kind,"code");assert.equal(parts[1].language,"java");assert.equal(parts[1].text,"class Main {}");assert.match(parts[2].text,/Complexity/);
 });
+const {validatedImage,MAX_IMAGE_DATA_LENGTH,VISION_COACH}=await import(url("../lib/practice-vision.ts"));
+test("vision input rejects oversized, non-image and invalid data URLs",()=>{
+ assert.equal(validatedImage("https://example.com/chart.png"),null);
+ assert.equal(validatedImage("data:image/svg+xml;base64,PHN2Zz4="),null);
+ assert.equal(validatedImage("data:image/png;base64,YWJjZA=="),null);
+ assert.equal(validatedImage("data:image/jpeg;base64,"+"A".repeat(MAX_IMAGE_DATA_LENGTH)),null);
+ assert.equal(validatedImage("data:image/png;base64,abcd="),null);
+ const jpeg=Buffer.from([255,216,255,217]).toString("base64");
+ assert.equal(validatedImage("data:image/jpeg;base64,"+jpeg).base64,jpeg);
+ const png=Buffer.from([137,80,78,71,13,10,26,10]).toString("base64");
+ assert.equal(validatedImage("data:image/png;base64,"+png).base64,png);
+ assert.match(VISION_COACH,/after an attempt/);
+ assert.match(VISION_COACH,/rather than guessing/);
+});
+test("vision route requires authorization and explicit practice review, and uses free-only image request",async()=>{
+ const dataURL=code=>"data:text/javascript;base64,"+Buffer.from(code).toString("base64");
+ const route=await import(url("../app/api/practice-vision/route.ts",{
+  "next/server":dataURL("export const NextResponse={json:(data,init)=>Response.json(data,init)};"),
+  "@/lib/auth":dataURL("export async function isAuthorized(){return globalThis.__visionAuthorized===true;}"),
+  "@/lib/free-ai":url("../lib/free-ai.ts"),
+  "@/lib/practice-vision":url("../lib/practice-vision.ts")
+ }));
+ const image="data:image/jpeg;base64,"+Buffer.from([255,216,255,217]).toString("base64");
+ const body={image,question:"Compare chart values",attempt:"I compared two bars",practiceReview:true,provider:"cloud"};
+ const request=p=>new Request("http://localhost/api/practice-vision",{method:"POST",body:JSON.stringify(p),headers:{"Content-Type":"application/json"}});
+ const previousFetch=globalThis.fetch,previousKey=process.env.OPENROUTER_API_KEY;
+ let calls=0;
+ globalThis.fetch=async (url,options)=>{calls++;assert.equal(url,"https://openrouter.ai/api/v1/chat/completions");const data=JSON.parse(options.body);assert.equal(data.model,"openrouter/free");assert.equal(data.messages[1].content[1].image_url.url,image);assert.equal(data.provider.data_collection,"deny");return Response.json({choices:[{message:{content:"Check the chart legend first."}}]});};
+ process.env.OPENROUTER_API_KEY="test-key";
+ try{
+  globalThis.__visionAuthorized=false;assert.equal((await route.POST(request(body))).status,401);
+  globalThis.__visionAuthorized=true;assert.equal((await route.POST(request({...body,practiceReview:false}))).status,400);
+  assert.equal((await route.POST(request({...body,attempt:""}))).status,400);
+  assert.equal((await route.POST(request({...body,provider:"local"}))).status,503);
+  assert.equal(calls,0);
+  const result=await route.POST(request(body));assert.equal(result.status,200);assert.equal((await result.json()).answer,"Check the chart legend first.");assert.equal(calls,1);
+ }finally{delete globalThis.__visionAuthorized;globalThis.fetch=previousFetch;if(previousKey===undefined)delete process.env.OPENROUTER_API_KEY;else process.env.OPENROUTER_API_KEY=previousKey;}
+});

@@ -283,3 +283,6 @@ button:disabled{opacity:.55;cursor:not-allowed;transform:none}
 .reference-settings select{font:inherit;color:#152720;background:#fff;border:1px solid #9aada2;border-radius:8px;min-width:0;padding:7px}
 .reference-formatted pre{background:#13271f;color:#edf8ee;border-radius:10px;padding:12px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:.84rem}
 .reference-formatted pre code{color:inherit;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.practice-vision-preview{display:block;max-width:100%;max-height:460px;object-fit:contain;margin:10px 0;border:1px solid #bacbc1;border-radius:9px;background:#fff}
+.assessment-float-body .assessment-ai{background:#e4f2e9;color:#14281d}
+.assessment-float-body .assessment-results details{color:#152720;background:#fff}
