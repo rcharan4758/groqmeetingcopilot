@@ -1,4 +1,4 @@
-# Meeting Copilot v1.5.0 — Local speech + free-tier AI
+# Meeting Copilot v1.5.1 — Local speech + free-tier AI
 
 The app listens to a microphone or an explicitly shared meeting tab, transcribes speech locally in your browser by default, detects questions or conversational prompts, and streams suggested first-person responses grounded in your resume. The transcript is secondary and collapsed by default. The AI never speaks into the meeting.
 
@@ -118,3 +118,9 @@ Sign in and open **Assessment studio**. The meeting capture and its floating win
 - Tesseract.js 7, its core, and English traineddata are bundled under public/ocr with licenses. No CDN or paid vision API is needed. Screen sharing/PiP capability depends on browser/platform; screenshot upload and text entry are alternatives.
 
 The assessment studio is separate from existing meeting and career features. The practice bank is meant to help you develop your own skills; always follow each employer's rules.
+
+## v1.5.1 — Guided study and floating reference
+
+- **Guided study** is a separate learning deck using only built-in MCQs, technical concepts and original coding exercises. Answers and explanations are immediately visible, and an optional timer advances the deck. The study deck can open a visible Chrome Document Picture-in-Picture window and read the current answer aloud with a local English system voice, if available. It makes zero AI API calls and does not change timed-assessment scoring.
+- **Authorized reference** now includes manual capture, editable recognized text, local lookup, and explicit cloud explanation controls in the floating reference window as well as the main workspace. Capture remains user-triggered and reviewed; no external automatic answer feed. A new capture or text edit invalidates prior results and aborts outstanding cloud requests so stale answers cannot replace the new query.
+- Use external reference tools only on practice material or when the assessment provider expressly permits screen sharing and external AI. These normal visible windows do not circumvent proctoring or screen recording.

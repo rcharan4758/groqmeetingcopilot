@@ -264,3 +264,10 @@ button:disabled{opacity:.55;cursor:not-allowed;transform:none}
 .assessment-code{font-family:monospace!important;background:#172721!important;color:#f0f7f0!important;tab-size:4}
 .assessment-runner{position:absolute;width:1px;height:1px;border:0;pointer-events:none}
 @media(max-width:760px){.assessment-stats{grid-template-columns:1fr 1fr}.assessment-form-row{grid-template-columns:1fr}.mode-switch{flex-wrap:wrap}}
+/* Guided practice and visible reference controls */
+.guided-option,.guided-correct{border:1px solid var(--line);border-radius:9px;padding:11px;background:white}
+.guided-correct{background:var(--green-pale);border-color:var(--green);color:var(--green-dark);font-weight:700}
+.guided-answer{margin:12px 0;padding:15px;background:var(--green-pale);border-radius:10px}
+.guided-answer p{margin:8px 0;line-height:1.6}
+.floating-reference-text{display:block;width:100%;resize:vertical;padding:10px;border:1px solid var(--line);border-radius:9px;font:inherit;color:var(--ink);background:white}
+.assessment-float .career-actions{flex-wrap:wrap;gap:8px}

@@ -8,3 +8,13 @@ test("generated variants have unique prompts, IDs and valid answer indices",()=>
 test("rounds respect topic and adaptive weak-area focus",()=>{const r=chooseRound("Java",10,11);assert.equal(r.length,10);assert.ok(r.every(x=>x.topic==="Java"));assert.equal(new Set(r.map(x=>x.id)).size,10);assert.ok(chooseRound("Mixed",10,11,["AWS"]).every(x=>x.topic==="AWS"));});
 test("exact local reference, no arbitrary unmatched result",()=>{assert.ok(TECH_BANK.length>=100);assert.equal(searchReference("How does HashMap work")[0].score,100);assert.equal(searchReference("xxzxwxzz").length,0);});
 test("history accuracy and missed topic calculation",()=>{assert.deepEqual(stats([{correct:2,total:5,missed:["Java","Java","AWS"]}]),{total:5,correct:2,accuracy:40,weak:["Java","AWS"]});});
+const assessmentURL=url("../lib/assessment.ts",{"./interview-bank":url("../lib/interview-bank.ts")});
+const {studyCards}=await import(url("../lib/guided-study.ts",{"./assessment":assessmentURL,"./assessment-coding":url("../lib/assessment-coding.ts")}));
+test("guided study reveals original MCQ, technical and coding explanations with no duplicate IDs",()=>{
+ const cards=studyCards("Mixed",123,20);
+ assert.equal(cards.length,20);assert.equal(new Set(cards.map(c=>c.id)).size,20);
+ assert.deepEqual(new Set(cards.map(c=>c.kind)),new Set(["MCQ","Concept","Coding exercise"]));
+ assert.ok(cards.every(c=>c.answer&&c.explanation));
+ assert.ok(cards.filter(c=>c.kind==="MCQ").every(c=>c.options.includes(c.answer)));
+ assert.ok(studyCards("Coding exercises",123,20).every(c=>c.kind==="Coding exercise"));
+});
